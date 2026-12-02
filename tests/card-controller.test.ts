@@ -196,15 +196,64 @@ describe('OmCardController', () => {
     expect(state().dirty).toBe(true) // still staged — nothing was written
   })
 
-  it('rejects invalid worker timing and retry drafts before any Host write', async () => {
+  it('shows request defaults and converts legacy timing values for editing', () => {
+    const defaults = makeController(fakeScope({}))
+    expect(defaults.state().fields.modelRequestTimeoutSeconds.text).toBe('30')
+    expect(defaults.state().fields.modelRequestMaxRetries.text).toBe('5')
+
+    const legacy = makeController(fakeScope({
+      value: { workerTimeoutMs: 45_000, consolidationRetryMaxAttempts: 2 },
+    }))
+    expect(legacy.state().fields.modelRequestTimeoutSeconds.text).toBe('45')
+    expect(legacy.state().fields.modelRequestMaxRetries.text).toBe('2')
+  })
+
+  it('migrates legacy user fields on save and removes them on reset', async () => {
+    const scope = fakeScope({
+      user: { workerTimeoutMs: 45_000, consolidationRetryMaxAttempts: 2 },
+    })
+    const { face } = makeController(scope)
+    face.edit('modelRequestTimeoutSeconds', '45')
+    face.edit('modelRequestMaxRetries', '2')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({
+      modelRequestTimeoutSeconds: 45,
+      modelRequestMaxRetries: 2,
+    })
+
+    face.resetField('modelRequestTimeoutSeconds')
+    face.resetField('modelRequestMaxRetries')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({})
+  })
+
+  it('keeps the legacy value when a non-atomic migration write is refused', async () => {
+    const base = fakeScope({ user: { workerTimeoutMs: 45_000 } })
+    const scope: SettingsScopeLike = {
+      ...base,
+      set: async (field, value) => {
+        if (field === 'modelRequestTimeoutSeconds') throw new Error('modern field refused')
+        return base.set(field, value)
+      },
+    }
+    const { face, state } = makeController(scope)
+    face.edit('modelRequestTimeoutSeconds', '45')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({ workerTimeoutMs: 45_000 })
+    expect(state().failed).toBe(true)
+  })
+
+  it('rejects invalid model-request timing and retry drafts before any Host write', async () => {
     const scope = fakeScope({})
     const { face, state } = makeController(scope)
-    face.edit('workerTimeoutMs', '0')
-    face.edit('consolidationRetryMaxAttempts', '-1')
-    face.edit('consolidationRetryMaxDelayMs', '2147483648')
-    expect(state().fields.workerTimeoutMs.invalid).toBe(true)
-    expect(state().fields.consolidationRetryMaxAttempts.invalid).toBe(true)
-    expect(state().fields.consolidationRetryMaxDelayMs.invalid).toBe(true)
+    face.edit('modelRequestTimeoutSeconds', '0')
+    face.edit('modelRequestMaxRetries', '-1')
+    face.edit('modelRequestTimeoutSeconds', '2147483.648')
+    expect(state().fields.modelRequestTimeoutSeconds.invalid).toBe(true)
+    expect(state().fields.modelRequestMaxRetries.invalid).toBe(true)
     face.save()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(scope.getSnapshot().user).toEqual({})
@@ -228,8 +277,8 @@ describe('OmCardController', () => {
     const { face, state } = makeController(scope)
     face.edit('observeAfterTokens', '5000')
     face.edit('passive', 'true')
-    face.edit('workerTimeoutMs', '5000')
-    face.edit('consolidationRetryMaxAttempts', '0')
+    face.edit('modelRequestTimeoutSeconds', '45')
+    face.edit('modelRequestMaxRetries', '0')
     face.save()
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(state().dirty).toBe(false)
@@ -237,8 +286,8 @@ describe('OmCardController', () => {
     expect(scope.getSnapshot().user as Record<string, unknown>).toMatchObject({
       observeAfterTokens: 5000,
       passive: true,
-      workerTimeoutMs: 5000,
-      consolidationRetryMaxAttempts: 0,
+      modelRequestTimeoutSeconds: 45,
+      modelRequestMaxRetries: 0,
     })
   })
 

@@ -48,7 +48,7 @@ type ResolvedModel = Extract<ResolveResult, { ok: true }>
 /** Pipeline switches: `force` bypasses the token clocks (manual runs only). */
 export interface ConsolidationOptions {
   force?: boolean
-  /** Manual caller cancellation; automatic runs still have the worker deadline. */
+  /** Manual caller cancellation; every model-request attempt has its own deadline. */
   signal?: AbortSignal
 }
 
@@ -168,8 +168,8 @@ function releaseDisposedSession(ctx: Context, runtime: OmRuntime, session: Sessi
  * passive switch and the token clocks (stages still no-op over an empty
  * backlog), while the per-session in-flight guard still applies.
  *
- * Returns false for subagent sessions (no memory of their own) and when a
- * run is already active for the session.
+ * `ran: false` is reserved for subagent sessions and an already-active run;
+ * a started pass reports its success or terminal worker error explicitly.
  */
 export interface ConsolidationNowResult {
   /** False only when this session cannot run or another pass owns its slot. */
@@ -328,7 +328,8 @@ async function runObserverStage(
       chunk,
       allowedSourceEventSeqs: sourceEventSeqs,
       maxTurns: config.agentMaxTurns,
-      timeoutMs: config.workerTimeoutMs,
+      requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+      requestMaxRetries: config.modelRequestMaxRetries,
       signal: options.signal,
     })
     options.signal?.throwIfAborted()
@@ -398,7 +399,8 @@ async function runReflectorStage(
     reflections: folded.reflections,
     observations: folded.activeObservations,
     maxTurns: config.agentMaxTurns,
-    timeoutMs: config.workerTimeoutMs,
+    requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+    requestMaxRetries: config.modelRequestMaxRetries,
     signal: options.signal,
   })
   options.signal?.throwIfAborted()
@@ -469,7 +471,8 @@ async function runDropperStage(
     observations: folded.activeObservations,
     targetTokens,
     maxTurns: config.agentMaxTurns,
-    timeoutMs: config.workerTimeoutMs,
+    requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+    requestMaxRetries: config.modelRequestMaxRetries,
     signal,
   })
   signal?.throwIfAborted()

@@ -240,6 +240,45 @@ describe('consolidation pipeline', () => {
     expect(runtime.lastObserverError.get('s1')).toContain('boom')
   })
 
+  it('preserves a complete chunk when the next model request times out', async () => {
+    resetSeqs()
+    const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
+    const { ctx } = fakeCtx([
+      {
+        toolCalls: [{
+          id: 'partial', name: 'record_observations', arguments: JSON.stringify({ observations: [{
+            timestamp: '2026-01-15 14:30', content: 'Complete first chunk.', relevance: 'medium', sourceEventSeqs: [0],
+          }] }),
+        }],
+      },
+      { text: 'done' },
+    ])
+    const originalStream = ctx.llm.stream
+    let calls = 0
+    ctx.llm.stream = async function* (options: unknown) {
+      calls += 1
+      if (calls === 3) await new Promise(() => {})
+      else yield* originalStream(options)
+    }
+    const runtime = new OmRuntime(
+      PlainConfig({
+        observeAfterTokens: 10,
+        reflectAfterTokens: 100_000,
+        observerChunkMaxTokens: 256,
+        modelRequestTimeoutSeconds: 0.02,
+        modelRequestMaxRetries: 0,
+        storageDir: dir,
+      }),
+      { onError: () => {} },
+    )
+
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
+    expect(calls).toBe(3)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 0 })
+    expect(runtime.lastObserverError.get('s1')).toContain('model request exceeded its 0.02s deadline')
+  })
+
   it('keeps the pipeline alive when a worker stream fails', async () => {
     const events = longConversation(20)
     const { ctx, warnings } = fakeCtx([{ finish: 'error' }])
@@ -270,7 +309,7 @@ describe('consolidation pipeline', () => {
 
     await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
 
-    expect(runtime.lastObserverError.get('s1')).toContain('coverage was not advanced')
+    expect(runtime.lastObserverError.get('s1')).toContain('current worker input was not committed')
     expect(runtime.store.entries('s1')).toHaveLength(0)
   })
 
@@ -568,7 +607,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     expect(runtime.store.entries('s1')).toHaveLength(1)
   })
 
-  it('returns a terminal worker failure for the Memory UI', async () => {
+  it('returns a non-retried worker failure for the Memory UI', async () => {
     const events = longConversation(20)
     const { ctx, callCount } = fakeCtx([{ finish: 'error', failure: { code: 'AUTH', message: 'bad key' } }])
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
@@ -577,7 +616,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     expect(result).toEqual({
       ran: true,
       succeeded: false,
-      error: 'worker stream ended with finish kind "error": bad key',
+      error: 'worker stream ended with finish kind "error" [AUTH]: bad key',
     })
     expect(callCount()).toBe(1)
   })
@@ -652,7 +691,7 @@ describe('consolidation scheduling', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(callCount()).toBe(1)
     expect(runtime.store.entries('s1')).toHaveLength(0)
-    expect(runtime.lastObserverError.get('s1')).toContain('bad key')
+    expect(runtime.lastObserverError.get('s1')).toContain('AUTH')
   })
 
   it('releases the session without writes when a manual run is cancelled', async () => {

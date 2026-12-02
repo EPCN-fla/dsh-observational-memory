@@ -19,7 +19,7 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
 
 describe('Config schema', () => {
   it('resolves defaults for an empty composition entry', () => {
-    const config = PlainConfig({})
+    const config = resolveConfig({})
     expect(config.observeAfterTokens).toBe(10_000)
     expect(config.reflectAfterTokens).toBe(20_000)
     expect(config.compactAfterTokens).toBe(0)
@@ -27,10 +27,8 @@ describe('Config schema', () => {
     expect(config.compactAfterTokensRatio).toBe(0.68)
     expect(config.observationsPoolMaxTokens).toBe(20_000)
     expect(config.agentMaxTurns).toBe(16)
-    expect(config.workerTimeoutMs).toBe(120_000)
-    expect(config.consolidationRetryMaxAttempts).toBe(5)
-    expect(config.consolidationRetryBaseDelayMs).toBe(1_000)
-    expect(config.consolidationRetryMaxDelayMs).toBe(30_000)
+    expect(config.modelRequestTimeoutSeconds).toBe(30)
+    expect(config.modelRequestMaxRetries).toBe(5)
     expect(config.passive).toBe(false)
     expect(config.debugLog).toBe(false)
     expect(config.showWorkerNotifications).toBe(true)
@@ -43,25 +41,41 @@ describe('Config schema', () => {
     expect(config.model).toEqual({ provider: 'p', id: 'm' })
   })
 
-  it('accepts custom worker timing and retry values but rejects invalid ones', () => {
-    const config = PlainConfig({
+  it('accepts custom model-request timing and retry values but rejects invalid ones', () => {
+    const config = resolveConfig({ modelRequestTimeoutSeconds: 12.5, modelRequestMaxRetries: 0 })
+    expect(config.modelRequestTimeoutSeconds).toBe(12.5)
+    expect(config.modelRequestMaxRetries).toBe(0)
+    expect(() => PlainConfig({ modelRequestTimeoutSeconds: 0 })).toThrow()
+    expect(() => PlainConfig({ modelRequestTimeoutSeconds: 2_147_483.648 })).toThrow()
+    expect(() => PlainConfig({ modelRequestMaxRetries: -1 })).toThrow()
+    expect(() => PlainConfig({ modelRequestMaxRetries: 1.5 })).toThrow()
+    expect(PlainConfig({ modelRequestTimeoutSeconds: 0.001 }).modelRequestTimeoutSeconds).toBe(0.001)
+  })
+
+  it('migrates legacy worker timing and lets explicit modern values take precedence', () => {
+    const legacy = resolveConfig({
       workerTimeoutMs: 5_000,
-      consolidationRetryMaxAttempts: 0,
-      consolidationRetryBaseDelayMs: 0,
+      consolidationRetryMaxAttempts: 2,
+      consolidationRetryBaseDelayMs: 100,
       consolidationRetryMaxDelayMs: 250,
     })
-    expect(config.workerTimeoutMs).toBe(5_000)
-    expect(config.consolidationRetryMaxAttempts).toBe(0)
-    expect(config.consolidationRetryBaseDelayMs).toBe(0)
-    expect(config.consolidationRetryMaxDelayMs).toBe(250)
+    expect(legacy.modelRequestTimeoutSeconds).toBe(5)
+    expect(legacy.modelRequestMaxRetries).toBe(2)
+    expect(legacy).not.toHaveProperty('workerTimeoutMs')
+    expect(legacy).not.toHaveProperty('consolidationRetryMaxAttempts')
+    expect(legacy).not.toHaveProperty('consolidationRetryBaseDelayMs')
+    expect(legacy).not.toHaveProperty('consolidationRetryMaxDelayMs')
+
+    const modern = resolveConfig({
+      workerTimeoutMs: 5_000,
+      modelRequestTimeoutSeconds: 1.5,
+      consolidationRetryMaxAttempts: 2,
+      modelRequestMaxRetries: 0,
+    })
+    expect(modern.modelRequestTimeoutSeconds).toBe(1.5)
+    expect(modern.modelRequestMaxRetries).toBe(0)
     expect(() => PlainConfig({ workerTimeoutMs: 0 })).toThrow()
     expect(() => PlainConfig({ consolidationRetryMaxAttempts: -1 })).toThrow()
-    expect(() => PlainConfig({ consolidationRetryBaseDelayMs: 1.5 })).toThrow()
-    expect(() => PlainConfig({ consolidationRetryMaxDelayMs: -1 })).toThrow()
-    expect(() => PlainConfig({ workerTimeoutMs: 2_147_483_648 })).toThrow()
-    expect(() => PlainConfig({ consolidationRetryBaseDelayMs: 2_147_483_648 })).toThrow()
-    expect(() => PlainConfig({ consolidationRetryMaxDelayMs: 2_147_483_648 })).toThrow()
-    expect(PlainConfig({ workerTimeoutMs: 2_147_483_647 }).workerTimeoutMs).toBe(2_147_483_647)
   })
 })
 
