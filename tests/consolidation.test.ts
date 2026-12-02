@@ -279,6 +279,42 @@ describe('consolidation pipeline', () => {
     expect(runtime.lastObserverError.get('s1')).toContain('model request exceeded its 0.02s deadline')
   })
 
+  it('resumes at the first uncommitted chunk after a later failure', async () => {
+    resetSeqs()
+    const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
+    const record = (id: string, seq: number, content: string) => ({
+      toolCalls: [{
+        id, name: 'record_observations', arguments: JSON.stringify({ observations: [{
+          timestamp: '2026-01-15 14:30', content, relevance: 'medium', sourceEventSeqs: [seq],
+        }] }),
+      }],
+    })
+    const { ctx, requests } = fakeCtx([
+      record('first', 0, 'First committed chunk.'),
+      { text: 'done' },
+      { finish: 'error', failure: { code: 'AUTH', message: 'stop retrying' } },
+      record('second', 1, 'Second chunk recovered.'),
+      { text: 'done' },
+    ])
+    const runtime = new OmRuntime(
+      PlainConfig({ observeAfterTokens: 10, reflectAfterTokens: 100_000, observerChunkMaxTokens: 256, storageDir: dir }),
+      { onError: () => {} },
+    )
+    const session = fakeSession(events)
+
+    await maybeLaunchConsolidation(ctx, runtime, session)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    await runConsolidationNow(ctx, runtime, session)
+
+    const entries = runtime.store.entries('s1')
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 0 })
+    expect(entries[1]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
+    const recoveredObserverRequest = requests[3]
+    expect(JSON.stringify(recoveredObserverRequest.messages)).toContain('SECOND')
+    expect(JSON.stringify(recoveredObserverRequest.messages)).not.toContain('FIRST')
+  })
+
   it('keeps the pipeline alive when a worker stream fails', async () => {
     const events = longConversation(20)
     const { ctx, warnings } = fakeCtx([{ finish: 'error' }])

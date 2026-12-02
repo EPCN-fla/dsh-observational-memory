@@ -246,6 +246,27 @@ describe('OmCardController', () => {
     expect(state().failed).toBe(true)
   })
 
+  it('keeps the modern value authoritative when legacy cleanup fails', async () => {
+    const base = fakeScope({ user: { workerTimeoutMs: 45_000 } })
+    const scope: SettingsScopeLike = {
+      ...base,
+      unset: async (field) => {
+        if (field === 'workerTimeoutMs') throw new Error('legacy field is read-only')
+        return base.unset(field)
+      },
+    }
+    const { face, state } = makeController(scope)
+    face.edit('modelRequestTimeoutSeconds', '45')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({
+      workerTimeoutMs: 45_000,
+      modelRequestTimeoutSeconds: 45,
+    })
+    expect(state().fields.modelRequestTimeoutSeconds.text).toBe('45')
+    expect(state().failed).toBe(true)
+  })
+
   it('rejects invalid model-request timing and retry drafts before any Host write', async () => {
     const scope = fakeScope({})
     const { face, state } = makeController(scope)
