@@ -43,7 +43,7 @@ flowchart TD
 ```
 
 1. The session proceeds normally; the consolidation pipeline (observer first, then reflector, then dropper) runs from `turn/end` and `agent/created` events.
-2. Each worker has exactly one recording tool; code validates everything the model proposes (source seqs and support ids must exist), and ids are deterministic content hashes.
+2. Each worker has exactly one recording tool; code validates everything the model proposes (source seqs and support ids must exist), ids are deterministic content hashes, and the observer commits complete chunks independently so later failures cannot discard earlier work.
 3. When DSH's compaction engine makes its summarization call (`purpose: 'compaction'`), the plugin intercepts it in the `llm/stream` waterfall: a non-empty projection is rendered into the summary directly — compaction is instant; an empty projection delegates to the native summarizer.
 4. When the compaction commits, the visible memory is recorded in the ledger for visible-vs-full drift inspection.
 
@@ -168,10 +168,8 @@ Configuration uses its own `observational-memory` namespace, isolated from the r
 | `observationsPoolMaxTokens` | `20000` | Observation-token budget for compaction full-fold pressure |
 | `observationsPoolTargetTokens` | half of max | Active observation pool target maintained by the dropper |
 | `agentMaxTurns` | `16` | Tool-call turn cap for one background worker run |
-| `workerTimeoutMs` | `120000` | Hard deadline in milliseconds for one complete background worker run, including every tool round |
-| `consolidationRetryMaxAttempts` | `5` | Maximum automatic retries after a failed background consolidation pass; `0` disables retries |
-| `consolidationRetryBaseDelayMs` | `1000` | Base delay in milliseconds before the first automatic retry; later retries back off exponentially |
-| `consolidationRetryMaxDelayMs` | `30000` | Upper bound in milliseconds for one automatic retry delay |
+| `modelRequestTimeoutSeconds` | `30` | Hard deadline in seconds for each model-request attempt; retries restart the clock and local tool execution is excluded |
+| `modelRequestMaxRetries` | `5` | Immediate retries after a request timeout or transport interruption, counted independently per request and excluded from the tool-turn cap; `0` disables retries |
 | `model` | session model | Worker model override: `{ provider, id, reasoningEffort? }`; in the settings card, picked from the models added to DSH via cascading provider → model → reasoning-effort dropdowns |
 | `modelFallbackAfterFailures` | `0` | After this many consecutive memory-worker failures, suspend the model override and fall back to the session model; `0` means never. Applies only when a `model` override is configured; the count restarts on an override-path success, a config change, or a session reload |
 | `showWorkerNotifications` | `true` | Log worker progress to the host log (warnings and errors always log) |
@@ -179,7 +177,7 @@ Configuration uses its own `observational-memory` namespace, isolated from the r
 | `debugLog` | `false` | Write per-session NDJSON debug events under the storage directory |
 | `storageDir` | `$DSH_HOME/observational-memory` | Ledger storage root |
 
-Worker timeout or cancellation never advances coverage. Transient automatic-task failures retry with bounded per-session exponential backoff without waiting for another turn. Success, passive mode, session disposal and plugin unload clear retry state. The timeout and retry parameters above are all editable in the settings card.
+Model-request timeouts plus `TIMEOUT`, `TRANSPORT` and `STREAM_CLOSED` failures retry immediately with no delay or exponential backoff. Every other error is terminal and appears in the Memory tab. Exhausted request retries and cancellation never advance the current chunk coverage, and there is no outer consolidation retry chain; a later `turn/end` or manual run can process the backlog again. The observer commits each complete chunk and its coverage independently, so a later chunk failure cannot discard earlier results. Legacy `workerTimeoutMs` and `consolidationRetryMaxAttempts` values migrate to the second-based request timeout and request retry limit respectively; legacy delay settings no longer apply.
 
 ### Storage format
 
