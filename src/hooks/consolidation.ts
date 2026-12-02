@@ -69,7 +69,6 @@ function isMemorySession(session: Session): boolean {
 }
 
 export function registerConsolidationTrigger(ctx: Context, runtime: OmRuntime): void {
-  ctx.effect(() => () => runtime.clearConsolidationRetries(), 'observational-memory: consolidation retries')
   ctx.on('session/event', (session, event) => {
     if (event.type !== 'turn/end') return
     if (!isMemorySession(session)) return
@@ -115,10 +114,7 @@ export async function maybeLaunchConsolidation(
   if (!inherited && options.allowUninherited !== true) return
   const config = runtime.config
   const sessionId: string = session.id
-  if (config.passive) {
-    runtime.clearConsolidationRetry(sessionId)
-    return
-  }
+  if (config.passive) return
   // Coalesce (rather than drop) a trigger that arrives during an active run.
   // The active snapshot predates this event, so its owner performs one
   // trailing due-check with the latest session after settling.
@@ -132,15 +128,10 @@ export async function maybeLaunchConsolidation(
     const events = session.snapshotEvents()
     const observerDue = rawTokensSinceObservationCoverage(events, entries) >= config.observeAfterTokens
     const reflectorDue = rawTokensSinceReflectionCoverage(events, entries) >= config.reflectAfterTokens
-    if (!observerDue && !reflectorDue) {
-      runtime.clearConsolidationRetry(sessionId)
-      return
-    }
+    if (!observerDue && !reflectorDue) return
 
     runtime.clearStageErrors(sessionId)
-    const succeeded = await runConsolidationPipeline(ctx, runtime, session)
-    if (succeeded) runtime.clearConsolidationRetry(sessionId)
-    else runtime.scheduleConsolidationRetry(session, () => launch(ctx, runtime, session, options))
+    await runConsolidationPipeline(ctx, runtime, session)
   } finally {
     const released = runtime.releaseConsolidation(sessionId, owner)
     releaseDisposedSession(ctx, runtime, session)
@@ -205,7 +196,6 @@ export async function runConsolidationNow(
     // A manual run is the explicit recovery path when an ordinary fork has no
     // provable source (or its rollback inheritance RPC never completed).
     await runtime.ensureInherited(ctx, session)
-    runtime.clearConsolidationRetry(sessionId)
     runtime.clearStageErrors(sessionId)
     const succeeded = await runConsolidationPipeline(ctx, runtime, session, { force: true, signal })
     if (succeeded) return { ran: true, succeeded: true }

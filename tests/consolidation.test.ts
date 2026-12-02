@@ -642,107 +642,17 @@ describe('consolidation scheduling', () => {
       .toEqual([events.length - 2, newSeq])
   })
 
-  it('retries a failed automatic pass without requiring another session event', async () => {
-    vi.useFakeTimers()
+  it('does not reschedule a failed consolidation pass in the background', async () => {
+    const { ctx, callCount } = fakeCtx([{ finish: 'error', failure: { code: 'AUTH', message: 'bad key' } }])
     const runtime = new OmRuntime(
       PlainConfig({ observeAfterTokens: 10, reflectAfterTokens: 100_000, storageDir: dir }),
       { onError: () => {} },
     )
-    try {
-      const events = longConversation(20)
-      const { ctx, callCount } = fakeCtx([
-        { finish: 'error' },
-        {
-          toolCalls: [{
-            id: 'retry', name: 'record_observations', arguments: JSON.stringify({ observations: [{
-              timestamp: '2026-01-15 14:30', content: 'Recovered after a transient failure.', relevance: 'high', sourceEventSeqs: [0],
-            }] }),
-          }],
-        },
-        { text: 'done' },
-      ])
-      await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
-      expect(callCount()).toBe(1)
-      expect(runtime.store.entries('s1')).toHaveLength(0)
-
-      await vi.advanceTimersByTimeAsync(1_000)
-      await vi.waitFor(() => expect(callCount()).toBe(3))
-      await vi.waitFor(() => expect(runtime.consolidationInFlight.size).toBe(0))
-      expect(runtime.store.entries('s1')).toHaveLength(1)
-      expect(runtime.lastObserverError.has('s1')).toBe(false)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('honors custom retry delays, caps and the configured attempt limit', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({
-      storageDir: dir,
-      consolidationRetryMaxAttempts: 3,
-      consolidationRetryBaseDelayMs: 100,
-      consolidationRetryMaxDelayMs: 250,
-    }), { onError: () => {} })
-    try {
-      const session = fakeSession([])
-      let calls = 0
-      const retry = (): void => {
-        calls++
-        runtime.scheduleConsolidationRetry(session, retry)
-      }
-      runtime.scheduleConsolidationRetry(session, retry)
-      await vi.advanceTimersByTimeAsync(99)
-      expect(calls).toBe(0)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(1)
-      await vi.advanceTimersByTimeAsync(199)
-      expect(calls).toBe(1)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(2)
-      await vi.advanceTimersByTimeAsync(249)
-      expect(calls).toBe(2)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(3)
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(calls).toBe(3)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('disables automatic consolidation retries when the configured limit is zero', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({
-      storageDir: dir,
-      consolidationRetryMaxAttempts: 0,
-    }), { onError: () => {} })
-    try {
-      let calls = 0
-      runtime.scheduleConsolidationRetry(fakeSession([]), () => { calls++ })
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(calls).toBe(0)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cancels a scheduled retry when the session is disposed', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
-    try {
-      const { ctx, callCount } = fakeCtx([{ finish: 'error' }])
-      await maybeLaunchConsolidation(ctx, runtime, fakeSession(longConversation(20)))
-      expect(callCount()).toBe(1)
-      runtime.clearSession('s1')
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(callCount()).toBe(1)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession(longConversation(20)))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(callCount()).toBe(1)
+    expect(runtime.store.entries('s1')).toHaveLength(0)
+    expect(runtime.lastObserverError.get('s1')).toContain('bad key')
   })
 
   it('releases the session without writes when a manual run is cancelled', async () => {
