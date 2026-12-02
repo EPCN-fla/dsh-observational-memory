@@ -207,11 +207,12 @@ describe('consolidation pipeline', () => {
     expect(JSON.stringify(requests[0].messages)).toContain('FIRST')
     expect(JSON.stringify(requests[0].messages)).not.toContain('SECOND')
     expect(JSON.stringify(requests[1].messages)).toContain('SECOND')
-    expect(runtime.store.entries('s1')).toHaveLength(1)
-    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
+    expect(runtime.store.entries('s1')).toHaveLength(2)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', observations: [], coversUpToSeq: 0 })
+    expect(runtime.store.entries('s1')[1]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
   })
 
-  it('does not commit earlier chunks when a later chunk fails', async () => {
+  it('commits earlier complete chunks when a later chunk fails', async () => {
     resetSeqs()
     const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
     const { ctx } = fakeCtx([
@@ -230,7 +231,12 @@ describe('consolidation pipeline', () => {
       { onError: () => {} },
     )
     await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
-    expect(runtime.store.entries('s1')).toHaveLength(0)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({
+      kind: 'observations-recorded',
+      coversUpToSeq: 0,
+      observations: [{ content: 'Partial first-chunk result.' }],
+    })
     expect(runtime.lastObserverError.get('s1')).toContain('boom')
   })
 

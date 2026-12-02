@@ -312,15 +312,14 @@ async function runObserverStage(
   const maxChunkTokens = resolveObserverChunkMaxTokens(config, resolved.contextWindow)
   const chunks = serializeSourceAddressedEventChunks(backlog, { maxTokens: maxChunkTokens })
   if (chunks.length === 0) return
-  const coversUpToSeq = chunks[chunks.length - 1].sourceEventSeqs.at(-1)
-  if (coversUpToSeq === undefined) return
-
   const memory = fullProjection(entries)
   const priorReflections = memory.reflections.map(reflectionToSummaryLine)
   const priorObservations = memory.observations.map(observationToSummaryLine)
   const accumulated = new Map<string, (typeof memory.observations)[number]>()
 
   for (const [index, { text: chunk, sourceEventSeqs, estimatedTokens: chunkTokens }] of chunks.entries()) {
+    const coversUpToSeq = sourceEventSeqs.at(-1)
+    if (coversUpToSeq === undefined) continue
     notify('info', `observer running on ~${chunkTokens.toLocaleString()}-token chunk ${index + 1}/${chunks.length} via ${resolved.target.provider}/${resolved.target.model}`)
     runtime.debug(sessionId, 'observer.start', {
       tokens,
@@ -342,39 +341,37 @@ async function runObserverStage(
       timeoutMs: config.workerTimeoutMs,
       signal: options.signal,
     })
+    options.signal?.throwIfAborted()
+    // Every chunk is a complete worker run. A later failure must not erase an
+    // earlier success from either the failure-streak accounting or the ledger.
+    runtime.noteWorkerSuccess(sessionId, resolved.viaOverride)
     for (const observation of observations ?? []) {
       if (!accumulated.has(observation.id)) accumulated.set(observation.id, observation)
     }
-  }
-  const observations = Array.from(accumulated.values())
-  options.signal?.throwIfAborted()
-  // The model call itself settled: an override-path success re-arms a
-  // suspended override, whatever the verdict.
-  runtime.noteWorkerSuccess(sessionId, resolved.viaOverride)
 
-  if (!observations || observations.length === 0) {
-    // A call-free verdict is an intentional "nothing durable here" scan, not
-    // a worker failure. Persist its coverage so the next run advances to the
-    // next chunk instead of starving all later source behind an empty head.
-    const scanned = buildObservationsScanned(coversUpToSeq)
-    if (scanned) await runtime.store.append(sessionId, scanned)
-    const streak = runtime.noteObserverEmpty(sessionId)
-    runtime.debug(sessionId, 'observer.empty', { coversUpToSeq, consecutiveEmpties: streak })
-    if (streak >= 2) {
-      notify('warning', `observer returned no observations in ${streak} consecutive runs; the worker model may not be calling the record_observations tool`)
-    } else {
-      notify('info', 'observer found nothing new in this chunk; coverage advanced')
+    options.signal?.throwIfAborted()
+    if (!observations || observations.length === 0) {
+      // A call-free verdict is an intentional "nothing durable here" scan.
+      // Commit this chunk's coverage before moving to the next one.
+      const scanned = buildObservationsScanned(coversUpToSeq)
+      if (scanned) await runtime.store.append(sessionId, scanned)
+      const streak = runtime.noteObserverEmpty(sessionId)
+      runtime.debug(sessionId, 'observer.empty', { coversUpToSeq, consecutiveEmpties: streak })
+      if (streak >= 2) {
+        notify('warning', `observer returned no observations in ${streak} consecutive runs; the worker model may not be calling the record_observations tool`)
+      } else {
+        notify('info', 'observer found nothing new in this chunk; coverage advanced')
+      }
+      continue
     }
-    return
-  }
-  runtime.clearObserverEmpties(sessionId)
+    runtime.clearObserverEmpties(sessionId)
 
-  options.signal?.throwIfAborted()
-  const record = buildObservationsRecorded(observations, coversUpToSeq)
-  if (!record) return
-  await runtime.store.append(sessionId, record)
-  runtime.debug(sessionId, 'observer.appended', { count: observations.length, coversUpToSeq })
-  notify('info', `${observations.length} observation${observations.length === 1 ? '' : 's'} recorded`)
+    const record = buildObservationsRecorded(observations, coversUpToSeq)
+    if (!record) continue
+    await runtime.store.append(sessionId, record)
+    runtime.debug(sessionId, 'observer.appended', { count: observations.length, coversUpToSeq })
+    notify('info', `${observations.length} observation${observations.length === 1 ? '' : 's'} recorded`)
+  }
 }
 
 async function runReflectorStage(
