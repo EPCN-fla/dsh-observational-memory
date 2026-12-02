@@ -60,6 +60,10 @@ export interface OmLogsValue extends OmTextValue {
 export interface OmRunValue {
   /** Whether this call ran the pipeline (false: busy, or not a memory session). */
   ran: boolean
+  /** Present when ran is true. False means a terminal, non-retried worker error. */
+  succeeded?: boolean
+  /** Terminal worker failure suitable for the Memory tab's error region. */
+  error?: string
 }
 
 export interface OmInheritanceValue {
@@ -226,8 +230,7 @@ export class OmApiService extends TypertRemoteService {
     const sessionId = sessionIdOf(request)
     const session = attachedSession(this.ctx, sessionId)
     // runConsolidationNow refreshes the live configuration itself at the top.
-    const ran = await runConsolidationNow(this.ctx, this.runtime, session, signal)
-    return { ran }
+    return runConsolidationNow(this.ctx, this.runtime, session, signal)
   }
 
   /**

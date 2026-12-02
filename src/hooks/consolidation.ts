@@ -180,26 +180,40 @@ function releaseDisposedSession(ctx: Context, runtime: OmRuntime, session: Sessi
  * Returns false for subagent sessions (no memory of their own) and when a
  * run is already active for the session.
  */
+export interface ConsolidationNowResult {
+  /** False only when this session cannot run or another pass owns its slot. */
+  ran: boolean
+  /** Present when ran is true; false includes the terminal worker error. */
+  succeeded?: boolean
+  error?: string
+}
+
 export async function runConsolidationNow(
   ctx: Context,
   runtime: OmRuntime,
   session: Session,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<ConsolidationNowResult> {
   runtime.refreshConfig()
-  if (session.header.origin === 'subagent') return false
+  if (session.header.origin === 'subagent') return { ran: false }
   const sessionId: string = session.id
   // Claim the slot synchronously — before the first await — so a double
   // click cannot double-run the pipeline.
   const owner = runtime.claimConsolidation(sessionId)
-  if (owner === undefined) return false
+  if (owner === undefined) return { ran: false }
   try {
     // A manual run is the explicit recovery path when an ordinary fork has no
     // provable source (or its rollback inheritance RPC never completed).
     await runtime.ensureInherited(ctx, session)
     runtime.clearConsolidationRetry(sessionId)
     runtime.clearStageErrors(sessionId)
-    return runConsolidationPipeline(ctx, runtime, session, { force: true, signal })
+    const succeeded = await runConsolidationPipeline(ctx, runtime, session, { force: true, signal })
+    if (succeeded) return { ran: true, succeeded: true }
+    const error = runtime.lastObserverError.get(sessionId)
+      ?? runtime.lastReflectorError.get(sessionId)
+      ?? runtime.lastDropperError.get(sessionId)
+      ?? 'consolidation failed without a worker error'
+    return { ran: true, succeeded: false, error }
   } finally {
     const released = runtime.releaseConsolidation(sessionId, owner)
     releaseDisposedSession(ctx, runtime, session)

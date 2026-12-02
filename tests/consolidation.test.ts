@@ -493,16 +493,16 @@ describe('manual consolidation run (Memory tab "run now")', () => {
       { onError: () => {} },
     )
 
-    const ran = await runConsolidationNow(ctx, runtime, fakeSession(events))
+    const result = await runConsolidationNow(ctx, runtime, fakeSession(events))
 
-    expect(ran).toBe(true)
+    expect(result).toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(3)
     const entries = runtime.store.entries('s1')
     expect(entries.map((entry) => entry.kind)).toEqual(['observations-recorded'])
     expect(entries[0]).toMatchObject({ coversUpToSeq: events.length - 1 })
   })
 
-  it('returns false while a run is already in flight', async () => {
+  it('declines a manual run while another run owns the session slot', async () => {
     const events = longConversation(20)
     const { ctx } = fakeCtx(observerTurns)
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
@@ -510,17 +510,17 @@ describe('manual consolidation run (Memory tab "run now")', () => {
 
     // The slot is claimed synchronously, before the pipeline's first await.
     const first = runConsolidationNow(ctx, runtime, session)
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(false)
-    await expect(first).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: false })
+    await expect(first).resolves.toEqual({ ran: true, succeeded: true })
     // The guard released: a later manual run executes again.
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: true, succeeded: true })
   })
 
   it('makes no model call over an empty backlog', async () => {
     const { ctx, callCount } = fakeCtx(observerTurns)
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
 
-    await expect(runConsolidationNow(ctx, runtime, fakeSession([]))).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, fakeSession([]))).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(0)
   })
@@ -542,7 +542,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     await runtime.store.append('s1', observations)
     await runtime.store.append('s1', reflections)
 
-    await expect(runConsolidationNow(ctx, runtime, fakeSession(events))).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, fakeSession(events))).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(2)
   })
@@ -557,9 +557,23 @@ describe('manual consolidation run (Memory tab "run now")', () => {
 
     await maybeLaunchConsolidation(ctx, runtime, session)
     expect(callCount()).toBe(1)
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(1)
     expect(runtime.store.entries('s1')).toHaveLength(1)
+  })
+
+  it('returns a terminal worker failure for the Memory UI', async () => {
+    const events = longConversation(20)
+    const { ctx, callCount } = fakeCtx([{ finish: 'error', failure: { code: 'AUTH', message: 'bad key' } }])
+    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
+
+    const result = await runConsolidationNow(ctx, runtime, fakeSession(events))
+    expect(result).toEqual({
+      ran: true,
+      succeeded: false,
+      error: 'worker stream ended with finish kind "error": bad key',
+    })
+    expect(callCount()).toBe(1)
   })
 
   it('refuses subagent sessions, which have no memory of their own', async () => {
@@ -568,7 +582,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
     const subagent = Object.assign(fakeSession(events), { header: { origin: 'subagent' as const } })
 
-    await expect(runConsolidationNow(ctx, runtime, subagent)).resolves.toBe(false)
+    await expect(runConsolidationNow(ctx, runtime, subagent)).resolves.toEqual({ ran: false })
     expect(callCount()).toBe(0)
     expect(runtime.consolidationInFlight.size).toBe(0)
   })
@@ -734,7 +748,7 @@ describe('consolidation scheduling', () => {
     const pending = runConsolidationNow(ctx, runtime, fakeSession(events), controller.signal)
     await vi.waitFor(() => expect(runtime.consolidationInFlight.has('s1')).toBe(true))
     controller.abort(new Error('remote cancelled'))
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toMatchObject({ ran: true, succeeded: false, error: expect.stringContaining('remote cancelled') })
     expect(runtime.consolidationInFlight.size).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(0)
     expect(runtime.lastObserverError.get('s1')).toContain('remote cancelled')

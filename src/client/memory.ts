@@ -68,6 +68,8 @@ interface LogsResult extends TextResult {
 
 interface RunResult {
   ran: boolean
+  succeeded?: boolean
+  error?: string
 }
 
 function isTextResult(value: unknown): value is TextResult {
@@ -79,7 +81,10 @@ function isLogsResult(value: unknown): value is LogsResult {
 }
 
 function isRunResult(value: unknown): value is RunResult {
-  return typeof value === 'object' && value !== null && typeof (value as { ran?: unknown }).ran === 'boolean'
+  if (typeof value !== 'object' || value === null || typeof (value as { ran?: unknown }).ran !== 'boolean') return false
+  const result = value as { succeeded?: unknown; error?: unknown }
+  return (result.succeeded === undefined || typeof result.succeeded === 'boolean')
+    && (result.error === undefined || typeof result.error === 'string')
 }
 
 export class OmMemoryController {
@@ -171,6 +176,10 @@ export class OmMemoryController {
     // A newer run owns the flag now; its own settle path clears it.
     if (epoch !== this.runEpoch) return
     if (!run.ok) {
+      // A lost RPC response can follow a partially committed run. Refresh what
+      // the Host actually saved, then keep the transport error visible.
+      await this.refresh()
+      if (epoch !== this.runEpoch) return
       this.publish({ ...this.current, running: false, error: run.message, failedAction: 'run' })
       return
     }
@@ -178,11 +187,21 @@ export class OmMemoryController {
       this.publish({ ...this.current, running: false, error: MEMORY_RUN_SKIPPED, failedAction: 'run' })
       return
     }
-    // Re-pull whatever the run produced. refresh() keeps the flag (its
-    // publishes spread/preserve `running`); the flip below is epoch-guarded,
-    // never generation-guarded, so an interleaved refresh cannot strand it.
+    // Re-pull whatever the run produced, including complete chunks committed
+    // before a terminal worker failure. refresh() keeps the flag (its publishes
+    // spread/preserve `running`); the flip below is epoch-guarded, never
+    // generation-guarded, so an interleaved refresh cannot strand it.
     await this.refresh()
     if (epoch !== this.runEpoch) return
+    if (run.value.succeeded === false) {
+      this.publish({
+        ...this.current,
+        running: false,
+        error: run.value.error ?? 'consolidation failed without a worker error',
+        failedAction: 'run',
+      })
+      return
+    }
     this.publish({ ...this.current, running: false })
   }
 
