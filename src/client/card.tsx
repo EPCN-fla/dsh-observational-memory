@@ -74,10 +74,8 @@ const MODE_FIELD: { key: string; labelKey: LocaleKey; hintKey: LocaleKey; option
 }
 
 const ADVANCED_NUMBER_FIELDS: NumberFieldDef[] = [
-  { key: 'workerTimeoutMs', labelKey: 'field.workerTimeoutMs', hintKey: 'field.workerTimeoutMsHint' },
-  { key: 'consolidationRetryMaxAttempts', labelKey: 'field.consolidationRetryMaxAttempts', hintKey: 'field.consolidationRetryMaxAttemptsHint' },
-  { key: 'consolidationRetryBaseDelayMs', labelKey: 'field.consolidationRetryBaseDelayMs', hintKey: 'field.consolidationRetryBaseDelayMsHint' },
-  { key: 'consolidationRetryMaxDelayMs', labelKey: 'field.consolidationRetryMaxDelayMs', hintKey: 'field.consolidationRetryMaxDelayMsHint' },
+  { key: 'modelRequestTimeoutSeconds', labelKey: 'field.modelRequestTimeoutSeconds', hintKey: 'field.modelRequestTimeoutSecondsHint' },
+  { key: 'modelRequestMaxRetries', labelKey: 'field.modelRequestMaxRetries', hintKey: 'field.modelRequestMaxRetriesHint' },
 ]
 
 const BOOLEAN_FIELDS: { key: string; labelKey: LocaleKey; hintKey: LocaleKey }[] = [

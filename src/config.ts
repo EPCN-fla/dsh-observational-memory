@@ -11,7 +11,8 @@
  *
  * Following the harness idiom, the exported {@link Config} TYPE is the
  * schema INPUT type (all fields optional); {@link resolveConfig} applies
- * schema defaults to produce the {@link ResolvedConfig} the runtime consumes.
+ * schema defaults and legacy timing migration to produce the
+ * {@link ResolvedConfig} the runtime consumes.
  */
 import z from '@deepseek-ai/schemastery'
 
@@ -55,7 +56,7 @@ export interface ConfiguredModel {
  */
 export type CompactAfterTokensMode = 'calibrated' | 'ratio'
 
-/** Schema input type: every field optional; defaults live on the schema. */
+/** Schema input type: every field optional; most defaults live on the schema. */
 export interface Config {
   /** Raw/source token threshold for observer runs. */
   observeAfterTokens?: number
@@ -91,13 +92,17 @@ export interface Config {
   observationsPoolTargetTokens?: number
   /** Shared turn cap for background memory-worker loops. */
   agentMaxTurns?: number
-  /** Hard deadline for one complete worker run, including every tool round. */
+  /** Hard deadline for one model-request attempt, in seconds. Defaults to 30. */
+  modelRequestTimeoutSeconds?: number
+  /** Immediate retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
+  modelRequestMaxRetries?: number
+  /** @deprecated Legacy whole-worker deadline in milliseconds; migrated to modelRequestTimeoutSeconds. */
   workerTimeoutMs?: number
-  /** Maximum automatic retries after a failed consolidation pass; 0 disables retries. */
+  /** @deprecated Legacy consolidation-pass retry limit; migrated to modelRequestMaxRetries. */
   consolidationRetryMaxAttempts?: number
-  /** Initial consolidation retry delay; later delays double from this value. */
+  /** @deprecated Removed: request retries are immediate and have no delay. */
   consolidationRetryBaseDelayMs?: number
-  /** Upper bound for one consolidation retry delay. */
+  /** @deprecated Removed: request retries are immediate and have no delay cap. */
   consolidationRetryMaxDelayMs?: number
   /** Memory-worker model override. */
   model?: ConfiguredModel
@@ -123,10 +128,8 @@ export interface ResolvedConfig {
   observationsPoolMaxTokens: number
   observationsPoolTargetTokens?: number
   agentMaxTurns: number
-  workerTimeoutMs: number
-  consolidationRetryMaxAttempts: number
-  consolidationRetryBaseDelayMs: number
-  consolidationRetryMaxDelayMs: number
+  modelRequestTimeoutSeconds: number
+  modelRequestMaxRetries: number
   model?: ConfiguredModel
   showWorkerNotifications: boolean
   passive: boolean
@@ -157,10 +160,15 @@ const fields = {
   observationsPoolMaxTokens: z.number().step(1).min(1).default(20_000),
   observationsPoolTargetTokens: z.number().step(1).min(1),
   agentMaxTurns: z.number().step(1).min(1).default(16),
-  workerTimeoutMs: z.number().step(1).min(1).max(2_147_483_647).default(120_000),
-  consolidationRetryMaxAttempts: z.number().step(1).min(0).default(5),
-  consolidationRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(1_000),
-  consolidationRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(30_000),
+  // Compatibility defaults are applied in resolveConfig: leaving these two
+  // optional here lets an explicitly configured legacy value win over a schema
+  // default, while a newly edited value always takes precedence.
+  modelRequestTimeoutSeconds: z.number().min(0.001).max(2_147_483.647),
+  modelRequestMaxRetries: z.number().step(1).min(0),
+  workerTimeoutMs: z.number().step(1).min(1).max(2_147_483_647),
+  consolidationRetryMaxAttempts: z.number().step(1).min(0),
+  consolidationRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647),
+  consolidationRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647),
   // An absent model override must stay absent: schemastery objects resolve
   // even when the key is missing, so an `undefined` default marks it optional
   // (cast: `default(value: T)` predates optional objects).
@@ -237,13 +245,30 @@ export function unwrapVolatileConfig(config: Config): Config {
   return plain as Config
 }
 
-/** Apply schema defaults to a partial composition/settings value. */
+export const DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS = 30
+export const DEFAULT_MODEL_REQUEST_MAX_RETRIES = 5
+
+/** Apply schema defaults and legacy timing migration to a partial config value. */
 export function resolveConfig(config: Config): ResolvedConfig {
   // Live-config references unwrap before the schema sees the value: a
   // VolatileRef is not a valid schema input for its field. The plain face
-  // resolves defaults without re-wrapping the result. The z<Config> typing
-  // names the plain input shape, so the cast projects to the resolved shape.
-  return PlainConfig(unwrapVolatileConfig(config)) as ResolvedConfig
+  // resolves defaults without re-wrapping the result.
+  const plain = unwrapVolatileConfig(config)
+  const resolved = PlainConfig(plain) as Config
+  const modelRequestTimeoutSeconds = plain.modelRequestTimeoutSeconds
+    ?? (plain.workerTimeoutMs !== undefined ? plain.workerTimeoutMs / 1000 : DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS)
+  const modelRequestMaxRetries = plain.modelRequestMaxRetries
+    ?? plain.consolidationRetryMaxAttempts
+    ?? DEFAULT_MODEL_REQUEST_MAX_RETRIES
+  delete resolved.modelRequestTimeoutSeconds
+  delete resolved.modelRequestMaxRetries
+  delete resolved.workerTimeoutMs
+  delete resolved.consolidationRetryMaxAttempts
+  delete resolved.consolidationRetryBaseDelayMs
+  delete resolved.consolidationRetryMaxDelayMs
+  // Keep key order stable across an already-resolved second pass: OmRuntime
+  // compares resolved epochs by their serialized value.
+  return { ...resolved, modelRequestTimeoutSeconds, modelRequestMaxRetries } as ResolvedConfig
 }
 
 /**

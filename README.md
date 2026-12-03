@@ -43,7 +43,7 @@ flowchart TD
 ```
 
 1. 会话正常推进；`turn/end` 与 `agent/created` 事件驱动整合流水线（观察器优先，随后反思器，最后清理器）。
-2. 每个 worker 只有一个记录工具，由代码校验模型产出（来源 seq、支撑 id 必须真实存在），id 由内容哈希确定性生成。
+2. 每个 worker 只有一个记录工具，由代码校验模型产出（来源 seq、支撑 id 必须真实存在），id 由内容哈希确定性生成；observer 按完整 chunk 独立提交，避免后续失败拖丢已完成结果。
 3. DSH 压缩引擎做摘要调用时（`purpose: 'compaction'`），本插件在 `llm/stream` 瀑布中拦截：投影非空则直接返回渲染好的记忆文本，压缩零等待；投影为空则放行原生摘要。
 4. 压缩提交后，可见记忆（visible memory）记入账本，供状态对比（drift）使用。
 
@@ -61,6 +61,7 @@ flowchart TD
 
 | 插件版本 | 最低适配的 DSH 版本 | 最高适配的 DSH 版本 |
 | --- | --- | --- |
+| 0.5.3 | 0.2.2-rc.2 | 0.2.2-rc.5 |
 | 0.5.2 | 0.2.2-rc.2 | 0.2.2-rc.5 |
 | 0.5.1 | 0.2.2-rc.2 | 0.2.2-rc.3 |
 | 0.5.0 | 0.2.2-rc.2 | 0.2.2-rc.2 |
@@ -74,8 +75,6 @@ flowchart TD
 | 0.1.4 | 0.1.5-rc.2 | 0.1.5-rc.3 |
 | 0.1.3 | 0.1.5-rc.2 | 0.1.5-rc.2 |
 | 0.1.2 | 0.1.5-rc.2 | 0.1.5-rc.2 |
-
-`0.5.2` 已完成 DSH `0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4` 与 `0.2.2-rc.5` 的兼容验证；所有 DSH peer 统一为 `>=0.2.2-rc.2 <0.2.2`。按宿主的预发布版本判定，该区间也允许后续 `0.2.2` RC，但它们不属于本版的已验证矩阵；`0.2.2` 正式版不在范围内。`0.5.1` 的 DSH peer 精确限定为 `0.2.2-rc.2` 与 `0.2.2-rc.3`，`0.5.0` 仅支持 `0.2.2-rc.2`。本插件要求 Node.js 24 且版本不低于 `24.9.0`（即 `>=24.9.0 <25`），与 DSH 官方的 Node 24.9 最低版本要求一致。
 
 通过 DSH CLI 把插件加入指定的 Profile（这里以 `web` 为例，按需替换）。本包自带 `cordis.patch.yml`，组合器会自动挂载 host 半端，并向 Web 客户端提供 `/plugins/dsh-observational-memory/client.js`——安装后无需额外的组合配置。
 
@@ -168,10 +167,8 @@ DSH 只能按轮次边界切分会话，因此按钮在以下情况保持禁用�
 | `observationsPoolMaxTokens` | `20000` | 压缩全量折叠的观察池预算 |
 | `observationsPoolTargetTokens` | 上限的一半 | 清理器维护的活跃观察池目标 |
 | `agentMaxTurns` | `16` | 后台 worker 单次运行的工具调用轮数上限 |
-| `workerTimeoutMs` | `120000` | 后台 worker 单次完整运行的硬超时（毫秒），包含所有工具调用轮次 |
-| `consolidationRetryMaxAttempts` | `5` | 自动后台整理失败后的最大重试次数；`0` 禁用重试 |
-| `consolidationRetryBaseDelayMs` | `1000` | 第一次自动重试的基础延迟（毫秒），后续按指数退避 |
-| `consolidationRetryMaxDelayMs` | `30000` | 单次自动重试延迟上限（毫秒） |
+| `modelRequestTimeoutSeconds` | `30` | 每次模型请求尝试的硬超时（秒）；重试重新计时，不包含本地工具执行 |
+| `modelRequestMaxRetries` | `5` | 每次模型请求超时或传输中断后的立即重试次数，每个请求独立计算且不消耗工具轮；`0` 禁用重试 |
 | `model` | 会话模型 | 记忆 worker 的模型覆盖：`{ provider, id, reasoningEffort? }`；设置卡片中从 DSH 已添加的模型列表按 提供商 → 模型 → 推理强度 逐级下拉选择 |
 | `modelFallbackAfterFailures` | `0` | 记忆 worker 连续失败这么多次后，挂起模型覆盖并回退到会话模型；`0` 表示永不回退。仅在配置了 `model` 覆盖时生效；override 路径成功、修改配置或会话重载后重新计数 |
 | `showWorkerNotifications` | `true` | 在主机日志记录 worker 进度（警告与错误始终记录） |
@@ -179,7 +176,7 @@ DSH 只能按轮次边界切分会话，因此按钮在以下情况保持禁用�
 | `debugLog` | `false` | 在存储目录下写每个会话的 NDJSON 调试事件 |
 | `storageDir` | `$DSH_HOME/observational-memory` | 账本存储根目录 |
 
-Worker 超时或取消不会推进覆盖水位。自动任务遇到瞬态失败时按会话进行有界指数退避重试，无需等待新的会话轮次；成功、被动模式、会话销毁或插件卸载会清理重试状态。以上超时与重试参数均可在设置卡片中调整。
+模型请求超时以及 `TIMEOUT`、`TRANSPORT`、`STREAM_CLOSED` 故障会立即重试，没有延迟或指数退避；其他错误不重试，并显示在记忆页。请求重试耗尽或取消不会推进当前 chunk 的覆盖水位，也不会触发外层整理重试；后续 `turn/end` 或手动运行可再次处理 backlog。Observer 每完成一个 chunk 就独立提交记录和 coverage，后续 chunk 失败不会拖丢此前成果。旧 `workerTimeoutMs` 与 `consolidationRetryMaxAttempts` 会分别兼容映射到上述秒单位超时和请求重试次数；旧延迟配置不再生效。
 
 ### 配置存储格式
 

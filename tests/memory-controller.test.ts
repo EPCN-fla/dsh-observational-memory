@@ -148,6 +148,34 @@ describe('OmMemoryController', () => {
     ])
   })
 
+  it('refreshes committed reports and surfaces a terminal worker failure', async () => {
+    const rpc = fakeRpc({
+      'observationalMemory/run': () => ({
+        ran: true,
+        succeeded: false,
+        error: 'worker stream ended with finish kind "error" [AUTH]: bad key',
+      }),
+      'observationalMemory/status': () => ({ text: 'STATUS WITH AUTH ERROR' }),
+      'observationalMemory/view': () => ({ text: 'COMMITTED CHUNKS' }),
+      'observationalMemory/logs': () => ({ enabled: false, text: '' }),
+    })
+    const controller = new OmMemoryController(rpc, 'session-1')
+    await controller.run()
+    expect(controller.getSnapshot()).toMatchObject({
+      running: false,
+      statusText: 'STATUS WITH AUTH ERROR',
+      viewText: 'COMMITTED CHUNKS',
+      error: 'worker stream ended with finish kind "error" [AUTH]: bad key',
+      failedAction: 'run',
+    })
+    expect(rpc.calls).toEqual([
+      'observationalMemory/run',
+      'observationalMemory/status',
+      'observationalMemory/view',
+      'observationalMemory/logs',
+    ])
+  })
+
   it('reports a host-declined run without refreshing as though it succeeded', async () => {
     const rpc = fakeRpc({ 'observationalMemory/run': () => ({ ran: false }) })
     const controller = new OmMemoryController(rpc, 'session-1')
@@ -183,7 +211,7 @@ describe('OmMemoryController', () => {
         if (endpoint === 'observationalMemory/run') {
           return { ok: false, error: { code: 'test/boom', message: 'run exploded' } }
         }
-        return { ok: true, value: { text: '', enabled: false } }
+        return { ok: true, value: { text: `fresh:${endpoint}`, enabled: false } }
       },
     }
     const controller = new OmMemoryController(rpc, 'session-1')
@@ -192,6 +220,7 @@ describe('OmMemoryController', () => {
     expect(state.running).toBe(false)
     expect(state.error).toBe('run exploded')
     expect(state.failedAction).toBe('run')
+    expect(state.statusText).toBe('fresh:observationalMemory/status')
   })
 
   it('clears the running flag when a refresh interleaves the run', async () => {

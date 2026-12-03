@@ -46,7 +46,7 @@ describe('runWorkerLoop finish robustness', () => {
     })).rejects.toMatchObject({
       name: 'WorkerStreamError',
       finishKind: 'error',
-      message: 'worker stream ended with finish kind "error": provider refused the request',
+      message: 'worker stream ended with finish kind "error" [CONTENT_REFUSED]: provider refused the request',
     })
     expect(callCount()).toBe(1)
   })

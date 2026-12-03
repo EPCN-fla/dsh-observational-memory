@@ -4,9 +4,9 @@
  * DSH has no plugin-facing bare agent loop, and the memory workers each need
  * exactly one recording tool with a turn cap, so this loop stays deliberately
  * small: stream a call, execute requested tool calls sequentially, feed
- * results back, repeat. Adapter failures arrive as terminal `finish` chunks
- * (not throws) and are rethrown as {@link WorkerStreamError} so callers can
- * tell a hard failure from a deliberate empty result.
+ * results back, repeat. Every model-request attempt has its own deadline and
+ * abort controller; retryable request failures retry immediately without
+ * consuming a tool turn or exposing a partial response to the tool loop.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -18,6 +18,7 @@ import {
   type Message,
   type ToolCallBlock,
   type ToolSchema,
+  type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 
 // DSH 0.1.7 removed the shared `plugin` message-source kind: every producer
@@ -30,18 +31,19 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-/** Hard deadline for one complete worker run, including every tool round. */
-export const WORKER_TIMEOUT_MS = 120_000
+/** Default deadline for one model-request attempt, including stream iteration. */
+export const MODEL_REQUEST_TIMEOUT_MS = 30_000
+export const MODEL_REQUEST_MAX_RETRIES = 5
 
-export class WorkerTimeoutError extends Error {
-  constructor(readonly timeoutMs: number = WORKER_TIMEOUT_MS) {
-    super(`worker exceeded its ${timeoutMs}ms deadline; coverage was not advanced`)
-    this.name = 'WorkerTimeoutError'
+export class ModelRequestTimeoutError extends Error {
+  constructor(readonly timeoutMs: number = MODEL_REQUEST_TIMEOUT_MS) {
+    super(`model request exceeded its ${timeoutMs / 1000}s deadline`)
+    this.name = 'ModelRequestTimeoutError'
   }
 }
 
 function abortReason(signal: AbortSignal): unknown {
-  return signal.reason ?? new Error('worker aborted; coverage was not advanced')
+  return signal.reason ?? new Error('worker aborted; current worker input was not committed')
 }
 
 /** Await an operation even when its producer ignores the abort signal. */
@@ -62,7 +64,7 @@ async function withWorkerAbort<T>(operation: Promise<T>, signal: AbortSignal): P
 /** Thrown when the model still requests tools after the configured turn cap. */
 export class WorkerTurnLimitError extends Error {
   constructor(readonly maxTurns: number) {
-    super(`worker still requested tool calls after ${maxTurns} turn${maxTurns === 1 ? '' : 's'}; coverage was not advanced`)
+    super(`worker still requested tool calls after ${maxTurns} turn${maxTurns === 1 ? '' : 's'}; current worker input was not committed`)
     this.name = 'WorkerTurnLimitError'
   }
 }
@@ -72,8 +74,9 @@ export class WorkerStreamError extends Error {
   constructor(
     readonly finishKind: FinishReason['kind'],
     detail?: string,
+    readonly failureCode?: string,
   ) {
-    super(`worker stream ended with finish kind "${finishKind}"${detail ? `: ${detail}` : ''}`)
+    super(`worker stream ended with finish kind "${finishKind}"${failureCode ? ` [${failureCode}]` : ''}${detail ? `: ${detail}` : ''}`)
     this.name = 'WorkerStreamError'
   }
 }
@@ -91,7 +94,8 @@ export interface WorkerLoopOptions {
   userText: string
   tools: WorkerTool[]
   maxTurns: number
-  timeoutMs?: number
+  requestTimeoutMs?: number
+  requestMaxRetries?: number
   maxTokens?: number
   reasoningEffort?: string
   signal?: AbortSignal
@@ -106,7 +110,7 @@ function fail(finish: FinishReason): never {
   switch (finish.kind) {
     case 'error':
     case 'aborted':
-      throw new WorkerStreamError(finish.kind, finish.failure.message)
+      throw new WorkerStreamError(finish.kind, finish.failure.message, finish.failure.code)
     case 'max-tokens':
       throw new WorkerStreamError('max-tokens', 'worker response truncated at the token cap')
     default:
@@ -114,16 +118,88 @@ function fail(finish: FinishReason): never {
   }
 }
 
+const IMMEDIATE_RETRY_FAILURE_CODES = new Set(['TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'])
+
+function retryableRequestError(error: unknown): boolean {
+  return error instanceof ModelRequestTimeoutError
+    || (error instanceof WorkerStreamError && error.failureCode !== undefined && IMMEDIATE_RETRY_FAILURE_CODES.has(error.failureCode))
+}
+
+interface ModelRequestResult {
+  assembler: BlockAssembler
+  finish: FinishReason
+}
+
+/**
+ * Run one logical model request. A failed attempt's assembler and partial
+ * chunks stay local to that attempt; no assistant message or tool side effect
+ * escapes until a complete response has arrived.
+ */
+async function runModelRequestWithRetry(
+  ctx: Context,
+  options: WorkerLoopOptions,
+  messages: Message[],
+  tools: ToolSchema[],
+): Promise<ModelRequestResult> {
+  const timeoutMs = options.requestTimeoutMs ?? MODEL_REQUEST_TIMEOUT_MS
+  const maxRetries = Math.max(0, Math.floor(options.requestMaxRetries ?? MODEL_REQUEST_MAX_RETRIES))
+  let retries = 0
+
+  while (true) {
+    const controller = new AbortController()
+    const forwardAbort = (): void => { controller.abort(options.signal?.reason) }
+    if (options.signal?.aborted) forwardAbort()
+    else options.signal?.addEventListener('abort', forwardAbort, { once: true })
+    const deadline = setTimeout(() => controller.abort(new ModelRequestTimeoutError(timeoutMs)), timeoutMs)
+    deadline.unref?.()
+    const assembler = new BlockAssembler()
+    let iterator: AsyncIterator<StreamChunk> | undefined
+
+    try {
+      const stream = ctx.llm.stream({
+        provider: options.provider,
+        model: options.model,
+        messages,
+        system: options.system,
+        tools,
+        ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+        ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort as never } : {}),
+        signal: controller.signal,
+      })
+      iterator = stream[Symbol.asyncIterator]()
+      while (true) {
+        const step = await withWorkerAbort(iterator.next(), controller.signal)
+        if (step.done) break
+        assembler.push(step.value)
+      }
+      controller.signal.throwIfAborted()
+      const finish = assembler.finish
+      if (finish.kind === 'error' || finish.kind === 'aborted' || finish.kind === 'max-tokens') fail(finish)
+      return { assembler, finish }
+    } catch (error) {
+      if (iterator !== undefined) {
+        try {
+          const closing = iterator.return?.()
+          void closing?.catch(() => {})
+        } catch {
+          // Best-effort generator cleanup; the original failure is authoritative.
+        }
+      }
+      // External cancellation is never a retryable model-request failure.
+      if (options.signal?.aborted) throw abortReason(options.signal)
+      if (!retryableRequestError(error) || retries >= maxRetries) throw error
+      retries += 1
+      // Immediate by design: no delay or backoff between request attempts.
+    } finally {
+      clearTimeout(deadline)
+      options.signal?.removeEventListener('abort', forwardAbort)
+      controller.abort()
+    }
+  }
+}
+
 /** Run the loop; resolves when the model stops without further tool calls. */
 export async function runWorkerLoop(ctx: Context, options: WorkerLoopOptions): Promise<WorkerLoopResult> {
-  const controller = new AbortController()
-  const forwardAbort = (): void => { controller.abort(options.signal?.reason) }
-  if (options.signal?.aborted) forwardAbort()
-  else options.signal?.addEventListener('abort', forwardAbort, { once: true })
-  const timeoutMs = options.timeoutMs ?? WORKER_TIMEOUT_MS
-  const deadline = setTimeout(() => controller.abort(new WorkerTimeoutError(timeoutMs)), timeoutMs)
-  deadline.unref?.()
-
   const messages: Message[] = [
     createUserMessage({
       content: [{ type: 'text', text: options.userText }],
@@ -135,41 +211,12 @@ export async function runWorkerLoop(ctx: Context, options: WorkerLoopOptions): P
 
   let turns = 0
   let finish: FinishReason = { kind: 'stop' }
-  try {
-    while (turns < maxTurns) {
+  while (turns < maxTurns) {
+    // Request retries do not consume a tool turn. Only a complete response does.
+    const request = await runModelRequestWithRetry(ctx, options, messages, tools)
     turns += 1
-    const assembler = new BlockAssembler()
-    const stream = ctx.llm.stream({
-      provider: options.provider,
-      model: options.model,
-      messages,
-      system: options.system,
-      tools,
-      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
-      ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort as never } : {}),
-      signal: options.signal,
-    })
-    const iterator = stream[Symbol.asyncIterator]()
-    try {
-      while (true) {
-        const step = await withWorkerAbort(iterator.next(), controller.signal)
-        if (step.done) break
-        assembler.push(step.value)
-      }
-    } catch (error) {
-      try {
-        const closing = iterator.return?.()
-        void closing?.catch(() => {})
-      } catch {
-        // Best-effort generator cleanup; the original abort is authoritative.
-      }
-      throw error
-    }
-    controller.signal.throwIfAborted()
-    finish = assembler.finish
-    if (finish.kind === 'error' || finish.kind === 'aborted' || finish.kind === 'max-tokens') fail(finish)
-
-    const blocks = assembler.blocks()
+    finish = request.finish
+    const blocks = request.assembler.blocks()
     messages.push(
       createAssistantMessage({
         content: blocks,
@@ -196,11 +243,10 @@ export async function runWorkerLoop(ctx: Context, options: WorkerLoopOptions): P
         isError = true
       } else {
         try {
-          text = await withWorkerAbort(
-            Promise.resolve().then(() => tool.execute(JSON.parse(call.arguments))),
-            controller.signal,
-          )
+          const execution = Promise.resolve().then(() => tool.execute(JSON.parse(call.arguments)))
+          text = options.signal ? await withWorkerAbort(execution, options.signal) : await execution
         } catch (error) {
+          if (options.signal?.aborted) throw error
           text = `Tool error: ${error instanceof Error ? error.message : String(error)}`
           isError = true
         }
@@ -215,11 +261,5 @@ export async function runWorkerLoop(ctx: Context, options: WorkerLoopOptions): P
     }
   }
 
-    return { turns, finish }
-  } finally {
-    clearTimeout(deadline)
-    options.signal?.removeEventListener('abort', forwardAbort)
-    // Stop an adapter that is still settling after an outer abort race.
-    controller.abort()
-  }
+  return { turns, finish }
 }

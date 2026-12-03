@@ -48,7 +48,7 @@ type ResolvedModel = Extract<ResolveResult, { ok: true }>
 /** Pipeline switches: `force` bypasses the token clocks (manual runs only). */
 export interface ConsolidationOptions {
   force?: boolean
-  /** Manual caller cancellation; automatic runs still have the worker deadline. */
+  /** Manual caller cancellation; every model-request attempt has its own deadline. */
   signal?: AbortSignal
 }
 
@@ -69,7 +69,6 @@ function isMemorySession(session: Session): boolean {
 }
 
 export function registerConsolidationTrigger(ctx: Context, runtime: OmRuntime): void {
-  ctx.effect(() => () => runtime.clearConsolidationRetries(), 'observational-memory: consolidation retries')
   ctx.on('session/event', (session, event) => {
     if (event.type !== 'turn/end') return
     if (!isMemorySession(session)) return
@@ -115,10 +114,7 @@ export async function maybeLaunchConsolidation(
   if (!inherited && options.allowUninherited !== true) return
   const config = runtime.config
   const sessionId: string = session.id
-  if (config.passive) {
-    runtime.clearConsolidationRetry(sessionId)
-    return
-  }
+  if (config.passive) return
   // Coalesce (rather than drop) a trigger that arrives during an active run.
   // The active snapshot predates this event, so its owner performs one
   // trailing due-check with the latest session after settling.
@@ -132,15 +128,10 @@ export async function maybeLaunchConsolidation(
     const events = session.snapshotEvents()
     const observerDue = rawTokensSinceObservationCoverage(events, entries) >= config.observeAfterTokens
     const reflectorDue = rawTokensSinceReflectionCoverage(events, entries) >= config.reflectAfterTokens
-    if (!observerDue && !reflectorDue) {
-      runtime.clearConsolidationRetry(sessionId)
-      return
-    }
+    if (!observerDue && !reflectorDue) return
 
     runtime.clearStageErrors(sessionId)
-    const succeeded = await runConsolidationPipeline(ctx, runtime, session)
-    if (succeeded) runtime.clearConsolidationRetry(sessionId)
-    else runtime.scheduleConsolidationRetry(session, () => launch(ctx, runtime, session, options))
+    await runConsolidationPipeline(ctx, runtime, session)
   } finally {
     const released = runtime.releaseConsolidation(sessionId, owner)
     releaseDisposedSession(ctx, runtime, session)
@@ -177,29 +168,42 @@ function releaseDisposedSession(ctx: Context, runtime: OmRuntime, session: Sessi
  * passive switch and the token clocks (stages still no-op over an empty
  * backlog), while the per-session in-flight guard still applies.
  *
- * Returns false for subagent sessions (no memory of their own) and when a
- * run is already active for the session.
+ * `ran: false` is reserved for subagent sessions and an already-active run;
+ * a started pass reports its success or terminal worker error explicitly.
  */
+export interface ConsolidationNowResult {
+  /** False only when this session cannot run or another pass owns its slot. */
+  ran: boolean
+  /** Present when ran is true; false includes the terminal worker error. */
+  succeeded?: boolean
+  error?: string
+}
+
 export async function runConsolidationNow(
   ctx: Context,
   runtime: OmRuntime,
   session: Session,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<ConsolidationNowResult> {
   runtime.refreshConfig()
-  if (session.header.origin === 'subagent') return false
+  if (session.header.origin === 'subagent') return { ran: false }
   const sessionId: string = session.id
   // Claim the slot synchronously — before the first await — so a double
   // click cannot double-run the pipeline.
   const owner = runtime.claimConsolidation(sessionId)
-  if (owner === undefined) return false
+  if (owner === undefined) return { ran: false }
   try {
     // A manual run is the explicit recovery path when an ordinary fork has no
     // provable source (or its rollback inheritance RPC never completed).
     await runtime.ensureInherited(ctx, session)
-    runtime.clearConsolidationRetry(sessionId)
     runtime.clearStageErrors(sessionId)
-    return runConsolidationPipeline(ctx, runtime, session, { force: true, signal })
+    const succeeded = await runConsolidationPipeline(ctx, runtime, session, { force: true, signal })
+    if (succeeded) return { ran: true, succeeded: true }
+    const error = runtime.lastObserverError.get(sessionId)
+      ?? runtime.lastReflectorError.get(sessionId)
+      ?? runtime.lastDropperError.get(sessionId)
+      ?? 'consolidation failed without a worker error'
+    return { ran: true, succeeded: false, error }
   } finally {
     const released = runtime.releaseConsolidation(sessionId, owner)
     releaseDisposedSession(ctx, runtime, session)
@@ -298,15 +302,14 @@ async function runObserverStage(
   const maxChunkTokens = resolveObserverChunkMaxTokens(config, resolved.contextWindow)
   const chunks = serializeSourceAddressedEventChunks(backlog, { maxTokens: maxChunkTokens })
   if (chunks.length === 0) return
-  const coversUpToSeq = chunks[chunks.length - 1].sourceEventSeqs.at(-1)
-  if (coversUpToSeq === undefined) return
-
   const memory = fullProjection(entries)
   const priorReflections = memory.reflections.map(reflectionToSummaryLine)
   const priorObservations = memory.observations.map(observationToSummaryLine)
   const accumulated = new Map<string, (typeof memory.observations)[number]>()
 
   for (const [index, { text: chunk, sourceEventSeqs, estimatedTokens: chunkTokens }] of chunks.entries()) {
+    const coversUpToSeq = sourceEventSeqs.at(-1)
+    if (coversUpToSeq === undefined) continue
     notify('info', `observer running on ~${chunkTokens.toLocaleString()}-token chunk ${index + 1}/${chunks.length} via ${resolved.target.provider}/${resolved.target.model}`)
     runtime.debug(sessionId, 'observer.start', {
       tokens,
@@ -325,42 +328,41 @@ async function runObserverStage(
       chunk,
       allowedSourceEventSeqs: sourceEventSeqs,
       maxTurns: config.agentMaxTurns,
-      timeoutMs: config.workerTimeoutMs,
+      requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+      requestMaxRetries: config.modelRequestMaxRetries,
       signal: options.signal,
     })
+    options.signal?.throwIfAborted()
+    // Every chunk is a complete worker run. A later failure must not erase an
+    // earlier success from either the failure-streak accounting or the ledger.
+    runtime.noteWorkerSuccess(sessionId, resolved.viaOverride)
     for (const observation of observations ?? []) {
       if (!accumulated.has(observation.id)) accumulated.set(observation.id, observation)
     }
-  }
-  const observations = Array.from(accumulated.values())
-  options.signal?.throwIfAborted()
-  // The model call itself settled: an override-path success re-arms a
-  // suspended override, whatever the verdict.
-  runtime.noteWorkerSuccess(sessionId, resolved.viaOverride)
 
-  if (!observations || observations.length === 0) {
-    // A call-free verdict is an intentional "nothing durable here" scan, not
-    // a worker failure. Persist its coverage so the next run advances to the
-    // next chunk instead of starving all later source behind an empty head.
-    const scanned = buildObservationsScanned(coversUpToSeq)
-    if (scanned) await runtime.store.append(sessionId, scanned)
-    const streak = runtime.noteObserverEmpty(sessionId)
-    runtime.debug(sessionId, 'observer.empty', { coversUpToSeq, consecutiveEmpties: streak })
-    if (streak >= 2) {
-      notify('warning', `observer returned no observations in ${streak} consecutive runs; the worker model may not be calling the record_observations tool`)
-    } else {
-      notify('info', 'observer found nothing new in this chunk; coverage advanced')
+    options.signal?.throwIfAborted()
+    if (!observations || observations.length === 0) {
+      // A call-free verdict is an intentional "nothing durable here" scan.
+      // Commit this chunk's coverage before moving to the next one.
+      const scanned = buildObservationsScanned(coversUpToSeq)
+      if (scanned) await runtime.store.append(sessionId, scanned)
+      const streak = runtime.noteObserverEmpty(sessionId)
+      runtime.debug(sessionId, 'observer.empty', { coversUpToSeq, consecutiveEmpties: streak })
+      if (streak >= 2) {
+        notify('warning', `observer returned no observations in ${streak} consecutive runs; the worker model may not be calling the record_observations tool`)
+      } else {
+        notify('info', 'observer found nothing new in this chunk; coverage advanced')
+      }
+      continue
     }
-    return
-  }
-  runtime.clearObserverEmpties(sessionId)
+    runtime.clearObserverEmpties(sessionId)
 
-  options.signal?.throwIfAborted()
-  const record = buildObservationsRecorded(observations, coversUpToSeq)
-  if (!record) return
-  await runtime.store.append(sessionId, record)
-  runtime.debug(sessionId, 'observer.appended', { count: observations.length, coversUpToSeq })
-  notify('info', `${observations.length} observation${observations.length === 1 ? '' : 's'} recorded`)
+    const record = buildObservationsRecorded(observations, coversUpToSeq)
+    if (!record) continue
+    await runtime.store.append(sessionId, record)
+    runtime.debug(sessionId, 'observer.appended', { count: observations.length, coversUpToSeq })
+    notify('info', `${observations.length} observation${observations.length === 1 ? '' : 's'} recorded`)
+  }
 }
 
 async function runReflectorStage(
@@ -397,7 +399,8 @@ async function runReflectorStage(
     reflections: folded.reflections,
     observations: folded.activeObservations,
     maxTurns: config.agentMaxTurns,
-    timeoutMs: config.workerTimeoutMs,
+    requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+    requestMaxRetries: config.modelRequestMaxRetries,
     signal: options.signal,
   })
   options.signal?.throwIfAborted()
@@ -468,7 +471,8 @@ async function runDropperStage(
     observations: folded.activeObservations,
     targetTokens,
     maxTurns: config.agentMaxTurns,
-    timeoutMs: config.workerTimeoutMs,
+    requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
+    requestMaxRetries: config.modelRequestMaxRetries,
     signal,
   })
   signal?.throwIfAborted()

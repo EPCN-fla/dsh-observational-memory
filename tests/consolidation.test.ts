@@ -207,11 +207,12 @@ describe('consolidation pipeline', () => {
     expect(JSON.stringify(requests[0].messages)).toContain('FIRST')
     expect(JSON.stringify(requests[0].messages)).not.toContain('SECOND')
     expect(JSON.stringify(requests[1].messages)).toContain('SECOND')
-    expect(runtime.store.entries('s1')).toHaveLength(1)
-    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
+    expect(runtime.store.entries('s1')).toHaveLength(2)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', observations: [], coversUpToSeq: 0 })
+    expect(runtime.store.entries('s1')[1]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
   })
 
-  it('does not commit earlier chunks when a later chunk fails', async () => {
+  it('commits earlier complete chunks when a later chunk fails', async () => {
     resetSeqs()
     const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
     const { ctx } = fakeCtx([
@@ -230,8 +231,88 @@ describe('consolidation pipeline', () => {
       { onError: () => {} },
     )
     await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
-    expect(runtime.store.entries('s1')).toHaveLength(0)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({
+      kind: 'observations-recorded',
+      coversUpToSeq: 0,
+      observations: [{ content: 'Partial first-chunk result.' }],
+    })
     expect(runtime.lastObserverError.get('s1')).toContain('boom')
+  })
+
+  it('preserves a complete chunk when the next model request times out', async () => {
+    resetSeqs()
+    const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
+    const { ctx } = fakeCtx([
+      {
+        toolCalls: [{
+          id: 'partial', name: 'record_observations', arguments: JSON.stringify({ observations: [{
+            timestamp: '2026-01-15 14:30', content: 'Complete first chunk.', relevance: 'medium', sourceEventSeqs: [0],
+          }] }),
+        }],
+      },
+      { text: 'done' },
+    ])
+    const originalStream = ctx.llm.stream
+    let calls = 0
+    ctx.llm.stream = async function* (options: unknown) {
+      calls += 1
+      if (calls === 3) await new Promise(() => {})
+      else yield* originalStream(options)
+    }
+    const runtime = new OmRuntime(
+      PlainConfig({
+        observeAfterTokens: 10,
+        reflectAfterTokens: 100_000,
+        observerChunkMaxTokens: 256,
+        modelRequestTimeoutSeconds: 0.02,
+        modelRequestMaxRetries: 0,
+        storageDir: dir,
+      }),
+      { onError: () => {} },
+    )
+
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
+    expect(calls).toBe(3)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 0 })
+    expect(runtime.lastObserverError.get('s1')).toContain('model request exceeded its 0.02s deadline')
+  })
+
+  it('resumes at the first uncommitted chunk after a later failure', async () => {
+    resetSeqs()
+    const events = [userEvent(`FIRST ${'a'.repeat(800)}`), userEvent(`SECOND ${'b'.repeat(800)}`)]
+    const record = (id: string, seq: number, content: string) => ({
+      toolCalls: [{
+        id, name: 'record_observations', arguments: JSON.stringify({ observations: [{
+          timestamp: '2026-01-15 14:30', content, relevance: 'medium', sourceEventSeqs: [seq],
+        }] }),
+      }],
+    })
+    const { ctx, requests } = fakeCtx([
+      record('first', 0, 'First committed chunk.'),
+      { text: 'done' },
+      { finish: 'error', failure: { code: 'AUTH', message: 'stop retrying' } },
+      record('second', 1, 'Second chunk recovered.'),
+      { text: 'done' },
+    ])
+    const runtime = new OmRuntime(
+      PlainConfig({ observeAfterTokens: 10, reflectAfterTokens: 100_000, observerChunkMaxTokens: 256, storageDir: dir }),
+      { onError: () => {} },
+    )
+    const session = fakeSession(events)
+
+    await maybeLaunchConsolidation(ctx, runtime, session)
+    expect(runtime.store.entries('s1')).toHaveLength(1)
+    await runConsolidationNow(ctx, runtime, session)
+
+    const entries = runtime.store.entries('s1')
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 0 })
+    expect(entries[1]).toMatchObject({ kind: 'observations-recorded', coversUpToSeq: 1 })
+    const recoveredObserverRequest = requests[3]
+    expect(JSON.stringify(recoveredObserverRequest.messages)).toContain('SECOND')
+    expect(JSON.stringify(recoveredObserverRequest.messages)).not.toContain('FIRST')
   })
 
   it('keeps the pipeline alive when a worker stream fails', async () => {
@@ -264,7 +345,7 @@ describe('consolidation pipeline', () => {
 
     await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
 
-    expect(runtime.lastObserverError.get('s1')).toContain('coverage was not advanced')
+    expect(runtime.lastObserverError.get('s1')).toContain('current worker input was not committed')
     expect(runtime.store.entries('s1')).toHaveLength(0)
   })
 
@@ -493,16 +574,16 @@ describe('manual consolidation run (Memory tab "run now")', () => {
       { onError: () => {} },
     )
 
-    const ran = await runConsolidationNow(ctx, runtime, fakeSession(events))
+    const result = await runConsolidationNow(ctx, runtime, fakeSession(events))
 
-    expect(ran).toBe(true)
+    expect(result).toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(3)
     const entries = runtime.store.entries('s1')
     expect(entries.map((entry) => entry.kind)).toEqual(['observations-recorded'])
     expect(entries[0]).toMatchObject({ coversUpToSeq: events.length - 1 })
   })
 
-  it('returns false while a run is already in flight', async () => {
+  it('declines a manual run while another run owns the session slot', async () => {
     const events = longConversation(20)
     const { ctx } = fakeCtx(observerTurns)
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
@@ -510,17 +591,17 @@ describe('manual consolidation run (Memory tab "run now")', () => {
 
     // The slot is claimed synchronously, before the pipeline's first await.
     const first = runConsolidationNow(ctx, runtime, session)
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(false)
-    await expect(first).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: false })
+    await expect(first).resolves.toEqual({ ran: true, succeeded: true })
     // The guard released: a later manual run executes again.
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: true, succeeded: true })
   })
 
   it('makes no model call over an empty backlog', async () => {
     const { ctx, callCount } = fakeCtx(observerTurns)
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
 
-    await expect(runConsolidationNow(ctx, runtime, fakeSession([]))).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, fakeSession([]))).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(0)
   })
@@ -542,7 +623,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     await runtime.store.append('s1', observations)
     await runtime.store.append('s1', reflections)
 
-    await expect(runConsolidationNow(ctx, runtime, fakeSession(events))).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, fakeSession(events))).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(2)
   })
@@ -557,9 +638,23 @@ describe('manual consolidation run (Memory tab "run now")', () => {
 
     await maybeLaunchConsolidation(ctx, runtime, session)
     expect(callCount()).toBe(1)
-    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toBe(true)
+    await expect(runConsolidationNow(ctx, runtime, session)).resolves.toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(1)
     expect(runtime.store.entries('s1')).toHaveLength(1)
+  })
+
+  it('returns a non-retried worker failure for the Memory UI', async () => {
+    const events = longConversation(20)
+    const { ctx, callCount } = fakeCtx([{ finish: 'error', failure: { code: 'AUTH', message: 'bad key' } }])
+    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
+
+    const result = await runConsolidationNow(ctx, runtime, fakeSession(events))
+    expect(result).toEqual({
+      ran: true,
+      succeeded: false,
+      error: 'worker stream ended with finish kind "error" [AUTH]: bad key',
+    })
+    expect(callCount()).toBe(1)
   })
 
   it('refuses subagent sessions, which have no memory of their own', async () => {
@@ -568,7 +663,7 @@ describe('manual consolidation run (Memory tab "run now")', () => {
     const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
     const subagent = Object.assign(fakeSession(events), { header: { origin: 'subagent' as const } })
 
-    await expect(runConsolidationNow(ctx, runtime, subagent)).resolves.toBe(false)
+    await expect(runConsolidationNow(ctx, runtime, subagent)).resolves.toEqual({ ran: false })
     expect(callCount()).toBe(0)
     expect(runtime.consolidationInFlight.size).toBe(0)
   })
@@ -622,107 +717,17 @@ describe('consolidation scheduling', () => {
       .toEqual([events.length - 2, newSeq])
   })
 
-  it('retries a failed automatic pass without requiring another session event', async () => {
-    vi.useFakeTimers()
+  it('does not reschedule a failed consolidation pass in the background', async () => {
+    const { ctx, callCount } = fakeCtx([{ finish: 'error', failure: { code: 'AUTH', message: 'bad key' } }])
     const runtime = new OmRuntime(
       PlainConfig({ observeAfterTokens: 10, reflectAfterTokens: 100_000, storageDir: dir }),
       { onError: () => {} },
     )
-    try {
-      const events = longConversation(20)
-      const { ctx, callCount } = fakeCtx([
-        { finish: 'error' },
-        {
-          toolCalls: [{
-            id: 'retry', name: 'record_observations', arguments: JSON.stringify({ observations: [{
-              timestamp: '2026-01-15 14:30', content: 'Recovered after a transient failure.', relevance: 'high', sourceEventSeqs: [0],
-            }] }),
-          }],
-        },
-        { text: 'done' },
-      ])
-      await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
-      expect(callCount()).toBe(1)
-      expect(runtime.store.entries('s1')).toHaveLength(0)
-
-      await vi.advanceTimersByTimeAsync(1_000)
-      await vi.waitFor(() => expect(callCount()).toBe(3))
-      await vi.waitFor(() => expect(runtime.consolidationInFlight.size).toBe(0))
-      expect(runtime.store.entries('s1')).toHaveLength(1)
-      expect(runtime.lastObserverError.has('s1')).toBe(false)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('honors custom retry delays, caps and the configured attempt limit', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({
-      storageDir: dir,
-      consolidationRetryMaxAttempts: 3,
-      consolidationRetryBaseDelayMs: 100,
-      consolidationRetryMaxDelayMs: 250,
-    }), { onError: () => {} })
-    try {
-      const session = fakeSession([])
-      let calls = 0
-      const retry = (): void => {
-        calls++
-        runtime.scheduleConsolidationRetry(session, retry)
-      }
-      runtime.scheduleConsolidationRetry(session, retry)
-      await vi.advanceTimersByTimeAsync(99)
-      expect(calls).toBe(0)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(1)
-      await vi.advanceTimersByTimeAsync(199)
-      expect(calls).toBe(1)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(2)
-      await vi.advanceTimersByTimeAsync(249)
-      expect(calls).toBe(2)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(calls).toBe(3)
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(calls).toBe(3)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('disables automatic consolidation retries when the configured limit is zero', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({
-      storageDir: dir,
-      consolidationRetryMaxAttempts: 0,
-    }), { onError: () => {} })
-    try {
-      let calls = 0
-      runtime.scheduleConsolidationRetry(fakeSession([]), () => { calls++ })
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(calls).toBe(0)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cancels a scheduled retry when the session is disposed', async () => {
-    vi.useFakeTimers()
-    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
-    try {
-      const { ctx, callCount } = fakeCtx([{ finish: 'error' }])
-      await maybeLaunchConsolidation(ctx, runtime, fakeSession(longConversation(20)))
-      expect(callCount()).toBe(1)
-      runtime.clearSession('s1')
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(callCount()).toBe(1)
-    } finally {
-      runtime.clearConsolidationRetries()
-      vi.useRealTimers()
-    }
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession(longConversation(20)))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(callCount()).toBe(1)
+    expect(runtime.store.entries('s1')).toHaveLength(0)
+    expect(runtime.lastObserverError.get('s1')).toContain('AUTH')
   })
 
   it('releases the session without writes when a manual run is cancelled', async () => {
@@ -734,7 +739,7 @@ describe('consolidation scheduling', () => {
     const pending = runConsolidationNow(ctx, runtime, fakeSession(events), controller.signal)
     await vi.waitFor(() => expect(runtime.consolidationInFlight.has('s1')).toBe(true))
     controller.abort(new Error('remote cancelled'))
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toMatchObject({ ran: true, succeeded: false, error: expect.stringContaining('remote cancelled') })
     expect(runtime.consolidationInFlight.size).toBe(0)
     expect(runtime.store.entries('s1')).toHaveLength(0)
     expect(runtime.lastObserverError.get('s1')).toContain('remote cancelled')

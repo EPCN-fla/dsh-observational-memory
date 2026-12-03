@@ -286,10 +286,8 @@ export const CARD_FIELDS: FieldDef[] = [
   { key: 'observationsPoolMaxTokens', kind: 'number', integer: true, min: 1 },
   { key: 'observationsPoolTargetTokens', kind: 'number', integer: true, min: 1 },
   { key: 'agentMaxTurns', kind: 'number', integer: true, min: 1 },
-  { key: 'workerTimeoutMs', kind: 'number', integer: true, min: 1, max: 2_147_483_647 },
-  { key: 'consolidationRetryMaxAttempts', kind: 'number', integer: true, min: 0 },
-  { key: 'consolidationRetryBaseDelayMs', kind: 'number', integer: true, min: 0, max: 2_147_483_647 },
-  { key: 'consolidationRetryMaxDelayMs', kind: 'number', integer: true, min: 0, max: 2_147_483_647 },
+  { key: 'modelRequestTimeoutSeconds', kind: 'number', min: 0.001, max: 2_147_483.647 },
+  { key: 'modelRequestMaxRetries', kind: 'number', integer: true, min: 0 },
   { key: 'passive', kind: 'boolean' },
   { key: 'showWorkerNotifications', kind: 'boolean' },
   { key: 'debugLog', kind: 'boolean' },
@@ -320,6 +318,20 @@ function hasPath(source: unknown, key: string): boolean {
     current = (current as Record<string, unknown>)[part]
   }
   return true
+}
+
+function readTimingValue(source: unknown, key: string): unknown {
+  const direct = readPath(source, key)
+  if (direct !== undefined) return direct
+  if (key === 'modelRequestTimeoutSeconds') {
+    const legacy = readPath(source, 'workerTimeoutMs')
+    return typeof legacy === 'number' ? legacy / 1000 : 30
+  }
+  if (key === 'modelRequestMaxRetries') {
+    const legacy = readPath(source, 'consolidationRetryMaxAttempts')
+    return typeof legacy === 'number' ? legacy : 5
+  }
+  return undefined
 }
 
 export class OmCardController {
@@ -517,11 +529,11 @@ export class OmCardController {
   }
 
   private readValue(key: string): unknown {
-    return readPath(this.scope.getSnapshot().value, key)
+    return readTimingValue(this.scope.getSnapshot().value, key)
   }
 
   private readBase(key: string): unknown {
-    return readPath(this.scope.getSnapshot().base, key)
+    return readTimingValue(this.scope.getSnapshot().base, key)
   }
 
   private publish(): void {
@@ -554,6 +566,13 @@ export class OmCardController {
     const hiddenThreshold = this.hiddenThresholdField()
     for (const [key, staged] of this.staged) {
       if (MODEL_KEYS.includes(key as (typeof MODEL_KEYS)[number])) continue
+      const legacyKey = key === 'modelRequestTimeoutSeconds'
+        ? 'workerTimeoutMs'
+        : key === 'modelRequestMaxRetries'
+          ? 'consolidationRetryMaxAttempts'
+          : undefined
+      const migratingLegacy = legacyKey !== undefined && hasPath(snapshot.user, legacyKey)
+      if (migratingLegacy) clears.push(legacyKey)
       // Only the threshold parameter the selected mode shows is effective;
       // a draft of the hidden one is never written.
       if (key === hiddenThreshold) continue
@@ -562,8 +581,8 @@ export class OmCardController {
         continue
       }
       const trimmed = staged.text.trim()
-      if (trimmed === this.format(this.readValue(key), key).trim()) continue
       const kind = this.writeKind(key, staged.text)
+      if (kind !== 'clear' && trimmed === this.format(this.readValue(key), key).trim() && !migratingLegacy) continue
       if (kind === undefined) return
       if (kind === 'clear') clears.push(key)
       else {
@@ -606,8 +625,11 @@ export class OmCardController {
         // when a later field is refused.
         await this.scope.mutate(ops, snapshot.revision)
       } else {
-        for (const key of clears) await this.scope.unset(key)
+        // Writes precede unsets on the non-atomic path. In particular, a
+        // refused modern timing write must not delete the legacy value first;
+        // if legacy cleanup fails after a successful write, the new value wins.
         for (const write of writes) await this.scope.set(write.field, write.value)
+        for (const key of clears) await this.scope.unset(key)
       }
     } catch {
       // Re-read below: a legacy failure may be partial, and a transport

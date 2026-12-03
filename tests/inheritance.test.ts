@@ -292,7 +292,7 @@ describe('fork memory inheritance', () => {
     const { ctx, callCount } = fakeCtxWithLlm([], [{ text: 'nothing durable' }])
     ctx.llm.resolveModelInfo = async () => ({ provider: 'p', id: 'm', name: 'Fake', context: { contextWindow: 128_000 } })
 
-    expect(await runConsolidationNow(ctx, runtime, child)).toBe(true)
+    expect(await runConsolidationNow(ctx, runtime, child)).toEqual({ ran: true, succeeded: true })
     expect(callCount()).toBe(1)
     expect(runtime.store.entries('child')).toHaveLength(1)
   })
