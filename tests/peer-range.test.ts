@@ -1,12 +1,4 @@
-/**
- * Host-compatibility regression guard for the intentionally narrow DSH 0.5.x release line.
- *
- * The host enforces each plugin's `peerDependencies` at install and startup
- * with `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
- * Every DSH peer covers the 0.2.2 release-candidate corridor from rc.2 up to,
- * but not including, the final release. The compatibility matrix records the
- * exact hosts audited by this release; later 0.2.2 RCs remain admissible by design.
- */
+/** Guard the exact Host gate and the matching runtime peer set. */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +8,8 @@ import { describe, expect, it } from 'vitest'
 const manifest = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
 ) as {
+  engines: { dsh: string }
+  dsh: { client: { inject: string[] } }
   peerDependencies: Record<string, string>
   devDependencies: Record<string, string>
   dependencies?: Record<string, string>
@@ -25,8 +19,8 @@ const manifest = JSON.parse(
 const admits = (hostVersion: string, range: string): boolean =>
   semver.satisfies(hostVersion, range, { includePrerelease: true })
 
-const PEER_RANGE = '>=0.2.2-rc.2 <0.2.2'
-const SUPPORTED_HOSTS = ['0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5'] as const
+const PEER_RANGE = '0.3.0-rc.1'
+const SUPPORTED_HOSTS = [PEER_RANGE] as const
 const REFUSED_HOSTS = [
   '0.1.5-rc.2',
   '0.1.7-rc.2',
@@ -34,7 +28,10 @@ const REFUSED_HOSTS = [
   '0.2.1-rc.5',
   '0.2.2-alpha.3',
   '0.2.2-rc.1',
+  '0.2.2-rc.5',
   '0.2.2',
+  '0.3.0-alpha.1',
+  '0.3.0-rc.2',
   '0.3.0',
 ] as const
 
@@ -48,8 +45,8 @@ describe('DSH peer ranges', () => {
       expect(manifest.dependencies ?? {}).not.toHaveProperty(name)
       expect(manifest.peerDependencies[name]).toBeDefined()
     }
-    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('^3.19.0')
-    expect(manifest.devDependencies['@deepseek-ai/schemastery']).toBe('3.19.0')
+    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.20.0')
+    expect(manifest.devDependencies['@deepseek-ai/schemastery']).toBe('3.20.0')
   })
 
   it('declares a peer range for every consumed host package', () => {
@@ -64,7 +61,8 @@ describe('DSH peer ranges', () => {
     ])
   })
 
-  it('declares the 0.2.2 release-candidate corridor for every DSH peer', () => {
+  it('declares the exact DSH engine version for every DSH peer', () => {
+    expect(manifest.engines.dsh).toBe(PEER_RANGE)
     expect(new Set(dshPeers.map(([, range]) => range))).toEqual(new Set([PEER_RANGE]))
   })
 
@@ -84,10 +82,9 @@ describe('DSH peer ranges', () => {
     })
   }
 
-  it('keeps later 0.2.2 release candidates inside the peer corridor', () => {
-    for (const [name, range] of dshPeers) {
-      expect(admits('0.2.2-rc.6', range), `${name} range "${range}" must admit future 0.2.2 RCs`).toBe(true)
-    }
+  it('loads the Plugins page provider instead of the retired settings plugin', () => {
+    expect(manifest.dsh.client.inject).toContain('@deepseek-ai/dsh-client-ui-plugin-manager')
+    expect(manifest.dsh.client.inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 
   it('keeps the @deepseek-ai devDependency cohort on one supported host', () => {
@@ -96,6 +93,6 @@ describe('DSH peer ranges', () => {
         .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
         .map(([, version]) => version),
     )
-    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? '0.2.2-rc.5']))
+    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? PEER_RANGE]))
   })
 })

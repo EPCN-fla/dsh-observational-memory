@@ -7,7 +7,7 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   fileExtension: (name: string) => name.split('.').at(-1) ?? '',
   FileTypeIcon: () => null,
   fileSizeText: (bytes: number) => `${bytes} B`,
@@ -178,7 +178,7 @@ describe('OmUserMessageNodeView', () => {
   it('renders plain text when the host serves neither projection nor render factories', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.resetModules()
-    vi.doMock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+    vi.doMock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
       fileExtension: (name: string) => name.split('.').at(-1) ?? '',
       FileTypeIcon: () => null,
       fileSizeText: (bytes: number) => `${bytes} B`,

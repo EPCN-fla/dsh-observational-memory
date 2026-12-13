@@ -9,7 +9,7 @@
  * built-ins. Value imports stay on platform-shared modules only.
  */
 import { Fragment, memo, useEffect, useId, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   fileExtension,
   FileTypeIcon,
@@ -17,7 +17,7 @@ import {
   JsonBlock,
   Tooltip,
   writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { LocaleKey } from './locales.ts'
 import { findRollbackAnchor, hasAttachments, userTextOf, type RollbackEventView } from './rollback.ts'
 import css from './user-message.module.css'

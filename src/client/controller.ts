@@ -133,7 +133,7 @@ export interface CatalogRpcLike {
   >
 }
 
-/** Project the wire value of `session/modelCatalog` into catalog groups. */
+/** Project the wire value of `models/catalog` into catalog groups. */
 export function parseModelCatalog(value: unknown): ModelCatalogGroup[] {
   if (!value || typeof value !== 'object') return []
   const groups = (value as { groups?: unknown }).groups
@@ -422,7 +422,7 @@ export class OmCardController {
     this.publish()
     let result: Awaited<ReturnType<CatalogRpcLike['call']>>
     try {
-      result = await this.rpc.call('/api', 'session/modelCatalog', { args: {} })
+      result = await this.rpc.call('/api', 'models/catalog', { args: {} })
     } catch {
       // The RPC caller throws on transport failure (only business failures
       // arrive as {ok:false}). Without this catch the status would freeze at

@@ -10,7 +10,7 @@ import { createElement, StrictMode, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   fileExtension: (name: string) => name.split('.').at(-1) ?? '',
   FileTypeIcon: () => null,
   fileSizeText: (bytes: number) => `${bytes} B`,
