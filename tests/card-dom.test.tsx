@@ -102,7 +102,7 @@ const CATALOG = {
 const catalogRpc: CatalogRpcLike = {
   call: (channel, endpoint) =>
     Promise.resolve(
-      endpoint === 'session/modelCatalog'
+      endpoint === 'models/catalog'
         ? { ok: true as const, value: CATALOG }
         : { ok: false as const, error: { code: 'unknown', message: `unknown endpoint ${endpoint} on ${channel}` } },
     ),

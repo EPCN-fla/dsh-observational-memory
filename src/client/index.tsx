@@ -105,7 +105,7 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind(NS)
 
   // The settings card edits the namespace and lists the Host model catalog
-  // (session/modelCatalog over the Connection RPC channel) in its provider →
+  // (models/catalog over the Connection RPC channel) in its provider →
   // model → reasoning-effort dropdowns. The namespace binding follows the
   // host generation: DSH ≥0.1.7 serves the entry's live configuration form
   // (values persist into the profile's cordis.patch.yml); DSH ≤0.1.5 binds

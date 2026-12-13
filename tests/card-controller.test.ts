@@ -516,7 +516,7 @@ function fakeCatalogRpc(result: { ok: boolean }): CatalogRpcLike & { calls: numb
 }
 
 describe('OmCardController model catalog', () => {
-  it('loads the catalog through session/modelCatalog and exposes the groups', async () => {
+  it('loads the catalog through models/catalog and exposes the groups', async () => {
     const rpc = fakeCatalogRpc({ ok: true })
     const { face, state } = makeControllerWithRpc(fakeScope({}), rpc)
     expect(state().catalogStatus).toBe('loading')
