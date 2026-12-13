@@ -402,7 +402,8 @@ describe('consolidation pipeline', () => {
         .catch(() => [] as number[])
       if (streaks.length < 2) await new Promise((resolve) => setTimeout(resolve, 10))
     }
-    expect(streaks).toEqual([1, 2])
+    // Independent async appends can finish out of order; the warnings above assert call order.
+    expect(streaks.sort()).toEqual([1, 2])
   })
 
   it('suspends the model override after the configured consecutive-failure streak', async () => {
