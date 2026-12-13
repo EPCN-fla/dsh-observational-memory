@@ -31,11 +31,17 @@ async function tryBuild(contents) {
 describe('bundle purity gate', () => {
   it('passes the platform externals and a bare entry', async () => {
     const result = await tryBuild(
-      "import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'\n"
+      "import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'\n"
       + "import { jsx } from 'react/jsx-runtime'\n"
       + 'export const view = jsx(Tooltip, {})\n',
     )
     expect(result.ok).toBe(true)
+  })
+
+  it('rejects the empty Host entry of the browser primitives', async () => {
+    const result = await tryBuild("import '@deepseek-ai/dsh-client-ui-primitives'\nexport {}\n")
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('bundle-purity')
   })
 
   it('rejects a @deepseek-ai import outside the seed table', async () => {

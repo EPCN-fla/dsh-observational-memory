@@ -20,7 +20,8 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=24.9.0 <25"
+    "node": ">=24.22.3 <25",
+    "dsh": "0.3.0-rc.1"
   },
   "type": "module",
   "main": "lib/index.js",
@@ -62,8 +63,8 @@
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-settings-plugins"
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     },
     "bundle": {
@@ -71,39 +72,40 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-session": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-settings": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.2 <0.2.2",
-    "@deepseek-ai/schemastery": "^3.19.0",
-    "react": "^18.2.0"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-compaction": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-compaction-basic": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-settings": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent-default-model": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-compaction": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-compaction-basic": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.20.0",
     "@types/node": "^24.0.0",
-    "@types/react": "^18.3.31",
-    "@types/react-dom": "^18.3.7",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
     "@types/semver": "^7.7.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^20.14.5",
     "lightningcss": "^1.33.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "semver": "^7.8.5",
     "typescript": "^5.8.0",
     "vitest": "^3.2.4",
@@ -113,25 +115,10 @@
     "esbuild": true
   },
   "dshCompatibility": {
-    "0.2.2-rc.2": {
-      "cordis": "4.1.0",
-      "schemastery": "3.19.0",
-      "node": ">=24.9.0"
-    },
-    "0.2.2-rc.3": {
-      "cordis": "4.1.0",
-      "schemastery": "3.19.0",
-      "node": ">=24.9.0"
-    },
-    "0.2.2-rc.4": {
-      "cordis": "4.1.0",
-      "schemastery": "3.19.0",
-      "node": ">=24.9.0"
-    },
-    "0.2.2-rc.5": {
-      "cordis": "4.1.0",
-      "schemastery": "3.19.0",
-      "node": ">=24.9.0"
+    "0.3.0-rc.1": {
+      "cordis": "4.2.0",
+      "schemastery": "3.20.0",
+      "node": ">=24.22.3"
     }
   },
   "icon": "icon.svg",
