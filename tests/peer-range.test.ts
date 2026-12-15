@@ -1,4 +1,12 @@
-/** Guard the exact Host gate and the matching runtime peer set. */
+/**
+ * Host-compatibility regression guard for the DSH 0.3.0 release-candidate line.
+ *
+ * The host enforces each plugin's `peerDependencies` at install and startup
+ * with `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
+ * Every DSH peer covers the 0.3.0 release-candidate corridor from rc.1 up to,
+ * but not including, the final release. The compatibility matrix records the
+ * exact hosts audited by this release; later 0.3.0 RCs remain admissible by design.
+ */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,8 +27,8 @@ const manifest = JSON.parse(
 const admits = (hostVersion: string, range: string): boolean =>
   semver.satisfies(hostVersion, range, { includePrerelease: true })
 
-const PEER_RANGE = '0.3.0-rc.1'
-const SUPPORTED_HOSTS = [PEER_RANGE] as const
+const PEER_RANGE = '>=0.3.0-rc.1 <0.3.0'
+const SUPPORTED_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2'] as const
 const REFUSED_HOSTS = [
   '0.1.5-rc.2',
   '0.1.7-rc.2',
@@ -31,7 +39,6 @@ const REFUSED_HOSTS = [
   '0.2.2-rc.5',
   '0.2.2',
   '0.3.0-alpha.1',
-  '0.3.0-rc.2',
   '0.3.0',
 ] as const
 
@@ -61,7 +68,7 @@ describe('DSH peer ranges', () => {
     ])
   })
 
-  it('declares the exact DSH engine version for every DSH peer', () => {
+  it('declares the 0.3.0 release-candidate corridor for every DSH peer', () => {
     expect(manifest.engines.dsh).toBe(PEER_RANGE)
     expect(new Set(dshPeers.map(([, range]) => range))).toEqual(new Set([PEER_RANGE]))
   })
@@ -87,12 +94,18 @@ describe('DSH peer ranges', () => {
     expect(manifest.dsh.client.inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 
-  it('keeps the @deepseek-ai devDependency cohort on one supported host', () => {
+  it('keeps later 0.3.0 release candidates inside the peer corridor', () => {
+    for (const [name, range] of dshPeers) {
+      expect(admits('0.3.0-rc.3', range), `${name} range "${range}" must admit future 0.3.0 RCs`).toBe(true)
+    }
+  })
+
+  it('keeps the @deepseek-ai devDependency cohort on the newest supported host', () => {
     const versions = new Set(
       Object.entries(manifest.devDependencies)
         .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
         .map(([, version]) => version),
     )
-    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? PEER_RANGE]))
+    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? '0.3.0-rc.2']))
   })
 })
