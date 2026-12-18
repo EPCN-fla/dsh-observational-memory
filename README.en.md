@@ -17,7 +17,7 @@ This plugin moves the memory work **earlier**, into the session itself, instead 
 - **Background memory pipeline**: observer (distills session events into timestamped, relevance-rated observations) → reflector (extracts durable facts from observations) → dropper (prunes observations already covered by reflections), all driven by session events like `turn/end` against token thresholds.
 - **Compaction as render**: when DSH's compaction engine makes its summarization call (`purpose: 'compaction'`), the plugin intercepts it in the `llm/stream` waterfall and answers with the rendered memory text — instant compaction, zero model calls; an empty projection delegates to the native summarizer.
 - **Proactive compaction**: an idle session whose measured context reaches the threshold is compacted via `compactNow`; the threshold supports calibrated (static value) and ratio (context window × fraction) modes, and the settings card shows only the parameter the selected mode consumes.
-- **The recall tool**: the model can recover the exact source evidence (timestamped original text) behind any memory id.
+- **The recall tool**: the model can recover the exact source evidence (timestamped original text) behind any memory id. Since DSH 0.3.0-rc.3, built-in Chat only offers web search and fetch. Start a Standard session if you need `recall`.
 - **The Memory tab**: a new conversation view tab showing the memory inventory, worker progress, memory content (visible / full), and debug logs, rendered live by the host.
 - **The rollback button**: every user message gains a rollback action that forks the session right before it and restores the text into the composer.
 - **Bilingual settings card**: open the dsh-observational-memory package page under Settings → Plugins; its Observational Memory configuration card speaks 中文/English, and the model override is picked from the models added to DSH via cascading provider → model → reasoning-effort dropdowns.
@@ -61,6 +61,7 @@ The correspondence matrix between plugin versions and DSH versions is as follows
 
 | Plugin version | Minimum compatible DSH version | Highest compatible DSH version |
 | --- | --- | --- |
+| 0.6.2 | 0.3.0-rc.1 | 0.3.0-rc.4 |
 | 0.6.1 | 0.3.0-rc.1 | 0.3.0-rc.2 |
 | 0.6.0 | 0.3.0-rc.1 | 0.3.0-rc.1 |
 | 0.5.3 | 0.2.2-rc.2 | 0.2.2-rc.5 |
