@@ -22,6 +22,7 @@ describe('renderSummary', () => {
     const text = renderSummary([reflection], [observation])
 
     expect(text).toContain('These are condensed memories from earlier in this session.')
+    expect(text).toContain('If the current preset offers recall')
     expect(text).toContain('use the recall tool')
     expect(text).toContain('## Reflections')
     expect(text).toContain(reflectionToSummaryLine(reflection))
