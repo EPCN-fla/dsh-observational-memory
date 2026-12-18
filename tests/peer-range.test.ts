@@ -17,6 +17,7 @@ const manifest = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
 ) as {
   engines: { dsh: string }
+  dshCompatibility: Record<string, { cordis: string; schemastery: string }>
   dsh: { client: { inject: string[] } }
   peerDependencies: Record<string, string>
   devDependencies: Record<string, string>
@@ -28,7 +29,7 @@ const admits = (hostVersion: string, range: string): boolean =>
   semver.satisfies(hostVersion, range, { includePrerelease: true })
 
 const PEER_RANGE = '>=0.3.0-rc.1 <0.3.0'
-const SUPPORTED_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2'] as const
+const SUPPORTED_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4'] as const
 const REFUSED_HOSTS = [
   '0.1.5-rc.2',
   '0.1.7-rc.2',
@@ -53,7 +54,9 @@ describe('DSH peer ranges', () => {
       expect(manifest.peerDependencies[name]).toBeDefined()
     }
     expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.20.0')
-    expect(manifest.devDependencies['@deepseek-ai/schemastery']).toBe('3.20.0')
+    const cohort = manifest.dshCompatibility[process.env.DSH_TEST_VERSION ?? '0.3.0-rc.4']
+    expect(manifest.devDependencies['@deepseek-ai/cordis']).toBe(cohort.cordis)
+    expect(manifest.devDependencies['@deepseek-ai/schemastery']).toBe(cohort.schemastery)
   })
 
   it('declares a peer range for every consumed host package', () => {
@@ -96,7 +99,7 @@ describe('DSH peer ranges', () => {
 
   it('keeps later 0.3.0 release candidates inside the peer corridor', () => {
     for (const [name, range] of dshPeers) {
-      expect(admits('0.3.0-rc.3', range), `${name} range "${range}" must admit future 0.3.0 RCs`).toBe(true)
+      expect(admits('0.3.0-rc.5', range), `${name} range "${range}" must admit future 0.3.0 RCs`).toBe(true)
     }
   })
 
@@ -106,6 +109,6 @@ describe('DSH peer ranges', () => {
         .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
         .map(([, version]) => version),
     )
-    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? '0.3.0-rc.2']))
+    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? '0.3.0-rc.4']))
   })
 })
