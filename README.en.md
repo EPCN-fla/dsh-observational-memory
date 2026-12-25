@@ -61,6 +61,7 @@ The correspondence matrix between plugin versions and DSH versions is as follows
 
 | Plugin version | Minimum compatible DSH version | Highest compatible DSH version |
 | --- | --- | --- |
+| 0.6.3 | 0.3.0-rc.1 | 0.3.0-rc.5 |
 | 0.6.2 | 0.3.0-rc.1 | 0.3.0-rc.4 |
 | 0.6.1 | 0.3.0-rc.1 | 0.3.0-rc.2 |
 | 0.6.0 | 0.3.0-rc.1 | 0.3.0-rc.1 |
