@@ -9,15 +9,21 @@
  * summarizer keeps working until memory exists.
  */
 import type { Context } from '@deepseek-ai/cordis'
-// DSH 0.1.7 types the stream request's messages as RequestMessage (the wire
-// input shape, DSH-0.1.7-J1-08); earlier hosts type them as Message. Only an
-// optional id is read below, so the minimal structural shape covers both.
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 // Type-only: merges the compaction/* session event types into SessionEventMap.
 import type {} from '@deepseek-ai/dsh-compaction'
-// Type-only: declares the 'compaction' entry in LlmRequestPurposeMap on @deepseek-ai/dsh-llm/types.
-import type {} from '@deepseek-ai/dsh-compaction-basic'
+
+// Declare the 'compaction' request purpose locally (identical to the entry
+// declared by @deepseek-ai/dsh-compaction-basic/types, verified in
+// packages/compaction/compaction-basic/src/types.ts of DSH 0.4.0-rc.1) so the
+// plugin does not require @deepseek-ai/dsh-compaction-basic as a resolvable
+// module when a TypeScript consumer type-checks this package's entry point.
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface LlmRequestPurposeMap {
+    'compaction': true
+  }
+}
 import {
   buildCompactionProjection,
   renderSummary,
