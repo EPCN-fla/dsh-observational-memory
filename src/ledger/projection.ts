@@ -79,10 +79,22 @@ export function visibleProjection(entries: readonly LedgerEntry[]): Projection {
   return { observations: [...visible.observations], reflections: [...visible.reflections] }
 }
 
+/**
+ * Session seq through which the latest visible memory's fold actually ran.
+ * When `foldUpToSeq` is present (written from DSH 0.4.0's `shadowedSeqs`), it
+ * reflects the replayed cut — the boundary `observations`/`reflections` were
+ * folded at — rather than `upToSeq` (the last shadowed log seq, which can be
+ * higher when oldest nodes were omitted from the summary request). Records
+ * written before `foldUpToSeq` existed fall back to `upToSeq`.
+ */
+export function visibleFoldBoundary(visible: VisibleMemoryRecord): number {
+  return visible.foldUpToSeq ?? visible.upToSeq
+}
+
 /** Session seq of the latest full-fold visible memory, if any. */
 export function latestFullFoldSeq(entries: readonly LedgerEntry[]): number | undefined {
   const visible = latestVisibleMemory(entries)
-  return visible && visible.fullFold ? visible.upToSeq : undefined
+  return visible && visible.fullFold ? visibleFoldBoundary(visible) : undefined
 }
 
 /**

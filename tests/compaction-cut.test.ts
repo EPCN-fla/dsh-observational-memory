@@ -28,7 +28,6 @@ function fakeCtx(events: any[], sessionId = 's1') {
     id: sessionId,
     header: { origin: undefined },
     seq: events.length + 1,
-    snapshotEvents: () => events,
     readEvents: async () => events,
   } as unknown as Session
   const ctx = {
@@ -210,7 +209,79 @@ describe('compaction cut anchoring', () => {
     const visible = runtime.store.entries('s1').at(-1)
     expect(visible?.kind).toBe('visible-memory')
     if (visible?.kind !== 'visible-memory') throw new Error('expected visible-memory')
+    // Folded through seq 2 (last replayed message), covering all shadowed seqs 0..2.
     expect(visible.upToSeq).toBe(2)
+    expect(visible.foldUpToSeq).toBeUndefined()
+  })
+
+  it('records both the shadowed boundary and the omitted-prefix fold boundary, without folding retained tail memory into an earlier cut', async () => {
+    const events = [
+      userMessageEvent(0, 'm1', 'omitted oldest'),
+      userMessageEvent(1, 'm2', 'replayed first'),
+      userMessageEvent(2, 'm3', 'replayed last'),
+      userMessageEvent(3, 'm4', 'unshadowed tail'),
+    ]
+    const { ctx, listeners } = fakeCtx(events)
+    const runtime = new OmRuntime(PlainConfig({ storageDir: dir }), { onError: () => {} })
+    await runtime.store.append('s1', { kind: 'observations-recorded', observations: [makeObservation({ content: 'replayed observation', sourceEventSeqs: [1] })], coversUpToSeq: 1 })
+    await runtime.store.append('s1', { kind: 'observations-recorded', observations: [makeObservation({ content: 'unshadowed tail observation', sourceEventSeqs: [3] })], coversUpToSeq: 3 })
+    registerCompactionHook(ctx, runtime)
+
+    // Only seqs 1 and 2 were replayed (seq 0 omitted by budget retry); seq 3 is retained tail.
+    const options = {
+      provider: 'p', model: 'm',
+      messages: [
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'replayed first' }], source: { kind: 'user' } },
+        { id: 'm3', role: 'user', content: [{ type: 'text', text: 'replayed last' }], source: { kind: 'user' } },
+        { role: 'user', content: [{ type: 'text', text: 'COMPACTION INSTRUCTION' }] },
+      ],
+      purpose: 'compaction', sessionId: 's1',
+    } as unknown as GenerateOptions
+    const waterfall = listeners.get('llm/stream')![0]
+    const chunks = await collect(waterfall(options, () => nativeChunks()) as AsyncIterable<StreamChunk>)
+    const text = chunks.filter(c => c.type === 'text-delta').map(c => (c as { text: string }).text).join('')
+    expect(text).toContain('replayed observation')
+    expect(text).not.toContain('unshadowed tail observation')
+
+    const onEvent = listeners.get('session/event')![0]
+    onEvent({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k11', shadowedSeqs: [0, 1, 2], omittedSeqs: [0] } })
+    onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k11', turn: 1 } })
+    await runtime.store.flush()
+
+    const visible = runtime.store.entries('s1').at(-1)
+    if (visible?.kind !== 'visible-memory') throw new Error('expected visible-memory')
+    // lastShadowedSeq = 2 (shadowed cut); foldUpToSeq = 2 (fold cut from request).
+    expect(visible.upToSeq).toBe(2)
+    expect(visible.foldUpToSeq).toBeUndefined()
+
+  })
+
+  it('preserves foldUpToSeq separately when last shadowed seq differs from the replayed fold boundary', async () => {
+    const events = [
+      userMessageEvent(0, 'n1', 'omitted oldest'),
+      userMessageEvent(1, 'n2', 'replayed last'),
+      userMessageEvent(2, 'n3', 'retained tail'),
+    ]
+    const { ctx: ctx2, listeners: listeners2 } = fakeCtx(events)
+    const runtime2 = new OmRuntime(PlainConfig({ storageDir: dir }), { onError: () => {} })
+    await runtime2.store.append('s1', { kind: 'observations-recorded', observations: [makeObservation({ content: 'obs at seq 1', sourceEventSeqs: [1] })], coversUpToSeq: 1 })
+    registerCompactionHook(ctx2, runtime2)
+    await collect(listeners2.get('llm/stream')![0]({
+      provider: 'p', model: 'm',
+      messages: [{ id: 'n2', role: 'user', content: [{ type: 'text', text: 'replayed last' }], source: { kind: 'user' } }],
+      purpose: 'compaction', sessionId: 's1',
+    } as unknown as GenerateOptions, () => nativeChunks()) as AsyncIterable<StreamChunk>)
+    const onEvent2 = listeners2.get('session/event')![0]
+    // shadowedSeqs ends at seq 5 (surface positions can reorder across prior checkpoints),
+    // whereas the fold ran through replayed message seq 1.
+    onEvent2({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k12', shadowedSeqs: [0, 1, 5] } })
+    onEvent2({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k12', turn: 1 } })
+    await runtime2.store.flush()
+    const visible2 = runtime2.store.entries('s1').at(-1)
+    if (visible2?.kind !== 'visible-memory') throw new Error('expected visible-memory')
+    expect(visible2.upToSeq).toBe(5)
+    expect(visible2.foldUpToSeq).toBe(1)
+    expect(visible2.observations.map(o => o.content)).toEqual(['obs at seq 1'])
   })
 
   it('records visible memory with reflection support ids intact', async () => {

@@ -27,7 +27,6 @@ function fakeSession(events: EventView[]): Session {
     id: 's1',
     header: { origin: undefined },
     seq: events.length,
-    snapshotEvents: () => events,
     readEvents: async () => events,
     requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
   } as unknown as Session

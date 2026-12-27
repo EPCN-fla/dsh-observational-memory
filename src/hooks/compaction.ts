@@ -38,6 +38,7 @@ type PendingVisible = {
   text: string
   fullFold: boolean
   upToSeq: number
+  foldUpToSeq?: number
   observations: Observation[]
   reflections: Reflection[]
 }
@@ -150,7 +151,17 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
       const lastShadowed = event.data.shadowedSeqs.at(-1)
       const parked = pending.get(sessionId)
       if (parked !== undefined && typeof lastShadowed === 'number') {
-        pending.set(sessionId, { ...parked, upToSeq: lastShadowed })
+        // `upToSeq` becomes the true shadowed cut (seq of the last shadowed
+        // surface node) so ledger inheritance (`upToSeq <= fork boundary`)
+        // copies visible memory to branches cut past the checkpoint. Keep the
+        // original fold boundary in `foldUpToSeq` so maintenance/drift reads
+        // know which events were actually folded into `observations`.
+        const foldedUpToSeq = parked.upToSeq
+        pending.set(sessionId, {
+          ...parked,
+          upToSeq: lastShadowed,
+          ...(lastShadowed !== foldedUpToSeq ? { foldUpToSeq: foldedUpToSeq } : {}),
+        })
       }
       return
     }
@@ -166,6 +177,7 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
       kind: 'visible-memory',
       text: parked.text,
       upToSeq: parked.upToSeq,
+      ...(parked.foldUpToSeq === undefined ? {} : { foldUpToSeq: parked.foldUpToSeq }),
       fullFold: parked.fullFold,
       compactionId: event.data.compactionId,
       observations: parked.observations,

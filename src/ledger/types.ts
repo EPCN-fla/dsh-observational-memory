@@ -68,8 +68,14 @@ export type VisibleMemoryRecord = {
   kind: 'visible-memory'
   /** The exact rendered memory text the compaction made visible. */
   text: string
-  /** Session seq the rendering folded memory through. */
+  /** Session seq through which the fold ran at summarization time. */
   upToSeq: number
+  /**
+   * Present when `upToSeq` was corrected at `compaction/summary` commit time to
+   * the last shadowed seq: the original fold boundary used for `observations`
+   * and `reflections`. Absent on older records (where `upToSeq` is the fold).
+   */
+  foldUpToSeq?: number
   fullFold: boolean
   compactionId?: string
   observations: Observation[]
@@ -190,6 +196,7 @@ export function isVisibleMemoryRecord(value: unknown): value is VisibleMemoryRec
     value.kind === 'visible-memory' &&
     typeof value.text === 'string' &&
     isSeq(value.upToSeq) &&
+    (value.foldUpToSeq === undefined || isSeq(value.foldUpToSeq)) &&
     typeof value.fullFold === 'boolean' &&
     (value.compactionId === undefined || typeof value.compactionId === 'string') &&
     Array.isArray(value.observations) &&

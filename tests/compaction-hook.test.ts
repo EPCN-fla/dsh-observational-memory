@@ -29,7 +29,6 @@ function fakeCtx(events: unknown[], sessionId = 's1') {
     id: sessionId,
     header: { origin: undefined },
     seq: 42,
-    snapshotEvents: () => events,
     readEvents: async () => events,
   } as unknown as Session
   const ctx = {

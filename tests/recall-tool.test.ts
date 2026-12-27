@@ -42,7 +42,6 @@ function execWith(events: ReturnType<typeof userEvent>[]) {
         // The Session contract guarantees header/inheritedEventCount exist.
         header: {},
         inheritedEventCount: 0,
-        snapshotEvents: () => events,
         readEvents: async () => events,
       },
     },
