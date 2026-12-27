@@ -27,7 +27,6 @@
   "main": "lib/index.js",
   "files": [
     "lib",
-    "src",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
@@ -35,7 +34,7 @@
     "icon.svg"
   ],
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node build.mjs && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -46,11 +45,11 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
     "./client": {
-      "types": "./src/client/index.tsx",
+      "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     },
     "./package.json": "./package.json"
@@ -125,5 +124,6 @@
   "directories": {
     "lib": "lib",
     "test": "tests"
-  }
+  },
+  "types": "./lib/types/index.d.ts"
 }

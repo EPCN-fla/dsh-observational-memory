@@ -14,7 +14,7 @@ import { ObservationalMemoryBundleConfig, ObservationalMemoryCard } from './card
 import { CARD_FIELDS, OmCardController, resolveSettingsScope } from './controller.ts'
 import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import { MemoryView } from './memory.tsx'
-import { OmMemoryController, type ConnectionRpcLike, type MemoryViewMode } from './memory.ts'
+import { OmMemoryController, type ConnectionRpcLike, type MemoryViewMode } from './memory-controller.ts'
 import {
   findRollbackAnchor,
   forkRollbackSession,

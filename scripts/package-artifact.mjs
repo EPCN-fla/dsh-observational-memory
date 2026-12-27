@@ -14,7 +14,7 @@ await mkdir('artifacts', { recursive: true })
 // immutable input for manifest, wrapper and consumer-resolution checks.
 const [packed] = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', 'artifacts'], { encoding: 'utf8' }))
 const names = packed.files.map(file => file.path)
-for (const required of ['lib/index.js', 'lib/client.js', 'cordis.patch.yml', 'icon.svg', 'README.md', 'README.en.md', 'LICENSE']) {
+for (const required of ['lib/index.js', 'lib/client.js', 'lib/types/index.d.ts', 'lib/types/client/index.d.ts', 'cordis.patch.yml', 'icon.svg', 'README.md', 'README.en.md', 'LICENSE']) {
   assert.ok(names.includes(required), `Missing ${required}`)
 }
 const tarball = resolve('artifacts', packed.filename)
@@ -38,6 +38,14 @@ try {
     }
   }
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact', tarball, ...cohortArgs], { cwd: consumer, stdio: 'inherit' })
+  // TypeScript strict-mode consumer smoke against the packed `exports` types
+  // (both `.` and `./client`) under default compiler options (no
+  // allowImportingTsExtensions, no extra @types, strict: true).
+  execFileSync('npm', [
+    'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-dev', '--save-exact',
+    'typescript@5.9.3', 'react@19.3.1', 'react-dom@19.3.1', '@types/react@19.2.2', '@types/react-dom@19.2.2',
+    '@deepseek-ai/dsh-client-ui-primitives@0.4.0-rc.1',
+  ], { cwd: consumer, stdio: 'inherit' })
   const require = createRequire(join(consumer, 'package.json'))
   // A published prebuilt package has no build.mjs or dev toolchain. Its
   // prepare script must therefore be a no-op on npm rebuild, while a Git
@@ -65,6 +73,26 @@ try {
   const icon = await readFile(join(packageRoot, packedManifest.icon))
   assert.ok(icon.length <= 256 * 1024, 'icon exceeds the DSH metadata limit')
   assert.ok(icon.toString('utf8').includes('<svg'), 'icon is not an SVG document')
+
+  await writeFile(join(consumer, 'consumer.ts'), [
+    "import type { ConfigShape } from 'dsh-observational-memory'",
+    "import { name, inject } from 'dsh-observational-memory'",
+    "const c: ConfigShape = { observeAfterTokens: 100 }",
+    "export { c, name, inject }",
+    '',
+  ].join('\n'))
+  await writeFile(join(consumer, 'consumer-client.ts'), [
+    "import { name, inject, apply } from 'dsh-observational-memory/client'",
+    "export { name, inject, apply }",
+    '',
+  ].join('\n'))
+  for (const [module, moduleResolution] of [['esnext', 'bundler'], ['NodeNext', 'NodeNext']]) {
+    await writeFile(join(consumer, 'tsconfig.json'), `${JSON.stringify({
+      compilerOptions: { target: 'ES2024', module, moduleResolution, jsx: 'react-jsx', strict: true, skipLibCheck: true, noEmit: true, types: [] },
+      files: ['consumer.ts', 'consumer-client.ts'],
+    }, null, 2)}\n`)
+    execFileSync(require.resolve('typescript/bin/tsc'), ['-p', join(consumer, 'tsconfig.json')], { cwd: consumer, stdio: 'inherit' })
+  }
 } finally {
   await rm(consumer, { recursive: true, force: true })
 }

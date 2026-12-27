@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MEMORY_RUN_SKIPPED, OmMemoryController, type ConnectionRpcLike } from '../src/client/memory.ts'
+import { MEMORY_RUN_SKIPPED, OmMemoryController, type ConnectionRpcLike } from '../src/client/memory-controller.ts'
 
 type Handler = (request: Record<string, unknown>) => unknown
 
