@@ -80,7 +80,6 @@ The correspondence matrix between plugin versions and DSH versions is as follows
 | 0.1.4 | 0.1.5-rc.2 | 0.1.5-rc.3 |
 | 0.1.3 | 0.1.5-rc.2 | 0.1.5-rc.2 |
 | 0.1.2 | 0.1.5-rc.2 | 0.1.5-rc.2 |
-**0.7.0 only supports DSH `0.4.0-rc.1` and requires Node `>=24.22.3 <25`. Keep plugin `0.6.3` for DSH `0.3.0` release candidates.**
 
 Add the plugin to a profile through the DSH CLI (`web` shown here; substitute as needed). The package ships a `cordis.patch.yml`, so the composer mounts the host half automatically and serves `/plugins/dsh-observational-memory/client.js` to the Web client — no extra composition wiring.
 

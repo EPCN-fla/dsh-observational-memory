@@ -80,7 +80,6 @@ flowchart TD
 | 0.1.4 | 0.1.5-rc.2 | 0.1.5-rc.3 |
 | 0.1.3 | 0.1.5-rc.2 | 0.1.5-rc.2 |
 | 0.1.2 | 0.1.5-rc.2 | 0.1.5-rc.2 |
-**0.7.0 仅支持 DSH `0.4.0-rc.1`，要求 Node `>=24.22.3 <25`。使用 DSH `0.3.0` 各 RC 的用户请保留插件 `0.6.3`。**
 
 通过 DSH CLI 把插件加入指定的 Profile（这里以 `web` 为例，按需替换）。本包自带 `cordis.patch.yml`，组合器会自动挂载 host 半端，并向 Web 客户端提供 `/plugins/dsh-observational-memory/client.js`——安装后无需额外的组合配置。
 
