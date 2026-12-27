@@ -16,6 +16,8 @@ import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 // Type-only: merges the compaction/* session event types into SessionEventMap.
 import type {} from '@deepseek-ai/dsh-compaction'
+// Type-only: declares the 'compaction' entry in LlmRequestPurposeMap on @deepseek-ai/dsh-llm/types.
+import type {} from '@deepseek-ai/dsh-compaction-basic'
 import {
   buildCompactionProjection,
   renderSummary,
@@ -35,17 +37,22 @@ type PendingVisible = {
 }
 
 /**
- * Recover the compaction cut: the seq of the last shadowed surface node.
+ * Recover the compaction cut: the log seq of the last replayed shadowed node.
  *
  * The summarization request replays the shadowed region verbatim (plus a
  * trailing instruction message the engine mints fresh), so the cut is the
  * last request message whose id exists in the session log. Falls back to the
  * log tip when no request message matches (unusual — e.g. a custom engine).
  * Request-input messages without an id (fresh instruction rows) never match.
+ * Reads history asynchronously through `readEvents()`, never the deprecated
+ * synchronous `snapshotEvents()`.
  */
-function compactionCutSeq(session: Session, messages: readonly { id?: string | undefined }[]): number {
+async function compactionCutSeq(
+  session: Session,
+  messages: readonly { id?: string | undefined }[],
+): Promise<number> {
   const seqByMessageId = new Map<string, number>()
-  for (const event of session.snapshotEvents()) {
+  for (const event of await session.readEvents()) {
     const data = event.data as { message?: { id?: unknown } } | undefined
     const messageId =
       event.type === 'user/message'
@@ -65,6 +72,8 @@ function compactionCutSeq(session: Session, messages: readonly { id?: string | u
 export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
   /** sessionId → rendered memory awaiting its compaction's durable commit. */
   const pending = new Map<string, PendingVisible>()
+  /** sessionId → compactionId whose summary event was durably appended. */
+  const summarized = new Map<string, string>()
   // A compaction aborted between the summarization call and its end event
   // leaves its entry parked until the next render overwrites it or the
   // session disposes — bounded to one entry per session by design.
@@ -92,7 +101,7 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
         // not the raw log tip: the retained tail stays verbatim in context, so
         // folding through it would duplicate those observations into the
         // summary (pi anchors this projection at firstKeptEntryId).
-        const tipSeq = compactionCutSeq(session, options.messages)
+        const tipSeq = await compactionCutSeq(session, options.messages)
         const projection = buildCompactionProjection(entries, tipSeq, {
           observationsPoolMaxTokens: runtime.config.observationsPoolMaxTokens,
         })
@@ -124,14 +133,28 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
     { global: true, prepend: true },
   )
 
-  // Record what the agent now sees only once the compaction commits; a failed
-  // compaction leaves visible memory untouched.
+  // Anchor the commit boundary to the shadowed range the engine actually
+  // recorded in `compaction/summary` (DSH 0.4.0 replays a prefix that may omit
+  // oldest messages, and quotes recent dialogue after the summary).
   ctx.on('session/event', (session, event) => {
-    if (event.type !== 'compaction/end') return
     const sessionId: string = session.id
+    if (event.type === 'compaction/summary') {
+      if (!pending.has(sessionId)) return
+      summarized.set(sessionId, event.data.compactionId)
+      const lastShadowed = event.data.shadowedSeqs.at(-1)
+      const parked = pending.get(sessionId)
+      if (parked !== undefined && typeof lastShadowed === 'number') {
+        pending.set(sessionId, { ...parked, upToSeq: lastShadowed })
+      }
+      return
+    }
+    if (event.type !== 'compaction/end') return
     const parked = pending.get(sessionId)
     pending.delete(sessionId)
-    if (!parked) return
+    const summaryId = summarized.get(sessionId)
+    summarized.delete(sessionId)
+    // A compaction that failed before `compaction/summary` committed nothing.
+    if (!parked || summaryId !== event.data.compactionId) return
     if (event.data.error !== undefined) return
     const record: VisibleMemoryRecord = {
       kind: 'visible-memory',
@@ -151,6 +174,7 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
   ctx.on('session/disposed', (session) => {
     const sessionId: string = session.id
     pending.delete(sessionId)
+    summarized.delete(sessionId)
     void runtime.store.flush().then(() => {
       runtime.store.evict(sessionId)
       runtime.clearSession(sessionId)

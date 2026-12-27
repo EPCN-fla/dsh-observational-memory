@@ -10,7 +10,7 @@
  */
 import { open } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type SessionId } from '@deepseek-ai/dsh-session'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { debugLogPath } from './debug-log.ts'
 import { runConsolidationNow } from './hooks/consolidation.ts'
@@ -188,7 +188,7 @@ export class OmApiService extends TypertRemoteService {
 
     const entries = await this.runtime.store.load(sessionId)
     return {
-      text: buildStatusText(entries, session.snapshotEvents(), {
+      text: buildStatusText(entries, await session.readEvents(), {
         config,
         contextWindow,
         measuredTokens,
@@ -255,8 +255,10 @@ export class OmApiService extends TypertRemoteService {
     if (session.inheritedEventCount !== atSeq + 1) {
       throw new RemoteError('gateway/bad-request', 'atSeq does not match the child inherited event count', {})
     }
-    const childEvents = session.snapshotEvents()
-    const sourceEvents = source.snapshotEvents()
+    const [childEvents, sourceEvents] = await Promise.all([
+      session.readEvents(SessionLogOffset(0), SessionLogOffset(atSeq + 1)),
+      source.readEvents(SessionLogOffset(0), SessionLogOffset(atSeq + 1)),
+    ])
     if (childEvents.length <= atSeq || sourceEvents.length <= atSeq) {
       throw new RemoteError('gateway/bad-request', 'fork prefix is unavailable', {})
     }

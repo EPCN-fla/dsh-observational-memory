@@ -29,6 +29,7 @@ function fakeCtx(events: any[], sessionId = 's1') {
     header: { origin: undefined },
     seq: events.length + 1,
     snapshotEvents: () => events,
+    readEvents: async () => events,
   } as unknown as Session
   const ctx = {
     on: (name: string, fn: (...args: any[]) => unknown) => {
@@ -178,6 +179,40 @@ describe('compaction cut anchoring', () => {
     expect(text).toContain('tip observation')
   })
 
+  it('anchors visible memory to compaction/summary shadowedSeqs even when oldest nodes were omitted from the summary request', async () => {
+    const events = [
+      userMessageEvent(0, 'm1', 'omitted oldest'),
+      userMessageEvent(1, 'm2', 'replayed middle'),
+      userMessageEvent(2, 'm3', 'replayed last shadowed'),
+      userMessageEvent(3, 'm4', 'unshadowed tail'),
+    ]
+    const { ctx, listeners } = fakeCtx(events)
+    const runtime = new OmRuntime(PlainConfig({ storageDir: dir }), { onError: () => {} })
+    await runtime.store.append('s1', { kind: 'observations-recorded', observations: [makeObservation({ content: 'before cut', sourceEventSeqs: [1] })], coversUpToSeq: 1 })
+    registerCompactionHook(ctx, runtime)
+
+    const options = {
+      provider: 'p', model: 'm',
+      messages: [
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'replayed middle' }], source: { kind: 'user' } },
+        { id: 'm3', role: 'user', content: [{ type: 'text', text: 'replayed last shadowed' }], source: { kind: 'user' } },
+      ],
+      purpose: 'compaction', sessionId: 's1',
+    } as unknown as GenerateOptions
+    const waterfall = listeners.get('llm/stream')![0]
+    await collect(waterfall(options, () => nativeChunks()) as AsyncIterable<StreamChunk>)
+    const onEvent = listeners.get('session/event')![0]
+    // m1 (seq 0) was omitted from the summary request, but the checkpoint still shadows seqs 0..2.
+    onEvent({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k10', shadowedSeqs: [0, 1, 2], omittedSeqs: [0] } })
+    onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k10', turn: 1 } })
+    await runtime.store.flush()
+
+    const visible = runtime.store.entries('s1').at(-1)
+    expect(visible?.kind).toBe('visible-memory')
+    if (visible?.kind !== 'visible-memory') throw new Error('expected visible-memory')
+    expect(visible.upToSeq).toBe(2)
+  })
+
   it('records visible memory with reflection support ids intact', async () => {
     const events = [userMessageEvent(0, 'm1', 'one')]
     const { ctx, listeners } = fakeCtx(events)
@@ -194,6 +229,7 @@ describe('compaction cut anchoring', () => {
     const waterfall = listeners.get('llm/stream')![0]
     await collect(waterfall(options, () => nativeChunks()) as AsyncIterable<StreamChunk>)
     const onEvent = listeners.get('session/event')![0]
+    onEvent({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k9', shadowedSeqs: [0] } })
     onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k9', turn: 1 } })
     await runtime.store.flush()
 

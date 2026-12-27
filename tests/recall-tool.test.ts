@@ -43,6 +43,7 @@ function execWith(events: ReturnType<typeof userEvent>[]) {
         header: {},
         inheritedEventCount: 0,
         snapshotEvents: () => events,
+        readEvents: async () => events,
       },
     },
     signal: new AbortController().signal,

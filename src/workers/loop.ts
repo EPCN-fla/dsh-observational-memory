@@ -23,9 +23,10 @@ import {
 
 // DSH 0.1.7 removed the shared `plugin` message-source kind: every producer
 // now declares its own kind through module augmentation ("user messages
-// carry any producer's kind"). Declaring it here keeps the same source shape
-// typechecking against either supported cohort's MessageSourceMap.
-declare module '@deepseek-ai/dsh-llm' {
+// carry any producer's kind"). DSH 0.4.0 declares map entries on the cordis-free
+// `/types` entry so browser compilations do not load Host Context merges.
+import type {} from '@deepseek-ai/dsh-llm/types'
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'observational-memory': { kind: 'observational-memory' }
   }

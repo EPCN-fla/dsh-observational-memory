@@ -90,7 +90,7 @@ export function registerRecallTool(ctx: Context, runtime: OmRuntime): void {
         const agent = exec.agent
         if (!agent) return 'recall is unavailable outside an agent session.'
         const sessionId: string = agent.session.id
-        const events = agent.session.snapshotEvents()
+        const events = await agent.session.readEvents()
         await runtime.ensureInherited(ctx, agent.session)
         const entries = await runtime.store.load(sessionId)
         const result = recallMemorySources(entries, events, memoryId)

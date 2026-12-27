@@ -125,7 +125,7 @@ export async function maybeLaunchConsolidation(
   }
   try {
     const entries = await runtime.store.load(sessionId)
-    const events = session.snapshotEvents()
+    const events = await session.readEvents()
     const observerDue = rawTokensSinceObservationCoverage(events, entries) >= config.observeAfterTokens
     const reflectorDue = rawTokensSinceReflectionCoverage(events, entries) >= config.reflectAfterTokens
     if (!observerDue && !reflectorDue) return
@@ -287,7 +287,7 @@ async function runObserverStage(
   const sessionId: string = session.id
   const config = runtime.config
   const entries = await runtime.store.load(sessionId)
-  const events = session.snapshotEvents()
+  const events = await session.readEvents()
   const tokens = rawTokensSinceObservationCoverage(events, entries)
   // A manual run ignores the clock; an empty backlog still no-ops below.
   if (!options.force && tokens < config.observeAfterTokens) return
@@ -376,7 +376,7 @@ async function runReflectorStage(
   const sessionId: string = session.id
   const config = runtime.config
   const entries = await runtime.store.load(sessionId)
-  const events = session.snapshotEvents()
+  const events = await session.readEvents()
   const reflectionTokens = rawTokensSinceReflectionCoverage(events, entries)
   // A forced run bypasses the threshold but not emptiness: with no new
   // source text since the last reflection, re-reflecting the unchanged pool
