@@ -61,6 +61,7 @@ flowchart TD
 
 | 插件版本 | 最低适配的 DSH 版本 | 最高适配的 DSH 版本 |
 | --- | --- | --- |
+| 0.7.0 | 0.4.0-rc.1 | 0.4.0-rc.1 |
 | 0.6.3 | 0.3.0-rc.1 | 0.3.0-rc.5 |
 | 0.6.2 | 0.3.0-rc.1 | 0.3.0-rc.4 |
 | 0.6.1 | 0.3.0-rc.1 | 0.3.0-rc.2 |
@@ -79,6 +80,7 @@ flowchart TD
 | 0.1.4 | 0.1.5-rc.2 | 0.1.5-rc.3 |
 | 0.1.3 | 0.1.5-rc.2 | 0.1.5-rc.2 |
 | 0.1.2 | 0.1.5-rc.2 | 0.1.5-rc.2 |
+**0.7.0 仅支持 DSH `0.4.0-rc.1`，要求 Node `>=24.22.3 <25`。使用 DSH `0.3.0` 各 RC 的用户请保留插件 `0.6.3`。**
 
 通过 DSH CLI 把插件加入指定的 Profile（这里以 `web` 为例，按需替换）。本包自带 `cordis.patch.yml`，组合器会自动挂载 host 半端，并向 Web 客户端提供 `/plugins/dsh-observational-memory/client.js`——安装后无需额外的组合配置。
 
@@ -145,7 +147,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-observational-memory
 
 ### 回退按钮
 
-每条用户消息（含 steering 消息）下方、「复制」左侧新增**回退**按钮：点击后在**该消息之前**的最近已完成轮次边界处分叉出一个新会话（fork），打开新会话，并把该消息的原文放回其输入框——可以修改后重新发送。整个过程非破坏性：原会话历史原样保留在自己的分支上。
+每条用户消息（`user` 行）下方的操作栏中、**「复制」之后**新增**回退**按钮（接入 DSH 0.4.0 原生 `conversation.chat.user-actions` 列表插槽，保留官方气泡与其它插件按钮）：点击后在**该消息之前**的最近已完成轮次边界处分叉出一个新会话（fork），打开新会话，并把该消息的原文放回其输入框——可以修改后重新发送。整个过程非破坏性：原会话历史原样保留在自己的分支上。
 
 新分支会**继承**原会话截至分叉点的记忆（观察、反思、清理记录与可见记忆），回退后无需从零积累；仅覆盖被放弃分支（分叉点之后事件）的记录不随分叉转移。DSH ≥0.2.2 不再持久化普通 fork 的来源，因此本插件在回退创建后、恢复草稿前通过带事件前缀校验的 Host RPC 显式继承。被动模式不影响继承。
 
@@ -207,7 +209,7 @@ observational-memory:
 - **Preset 差异**：在 Web 组合中压缩引擎位于 agent preset 的隔离 realm 内；`minimal` 等不含压缩引擎的 preset 下，主动压缩触发器自动静默（记忆账本与压缩渲染不受影响）。
 - **ratio 模式的窗口依赖**：ratio 模式下会话模型的上下文窗口不可解析时，主动压缩触发器保持关闭，不回退到固定阈值。
 - **Headless 运行**：记忆选项卡的数据走 Typert Remote 端点；无 API Gateway 的 headless 运行中选项卡不可用，其余功能（账本、压缩渲染、主动压缩、recall 工具）不受影响。
-- **回退按钮的实现**：通过替换 `conversation.chat.node` 槽位的 `user`/`steering` 渲染器实现（priority -1 遮蔽内置渲染器）。若其他插件也遮蔽同一键，注册冲突只会影响对应渲染器，不影响本插件的其他功能。DSH ≥0.2.2 的 `conversation.chat.user.before` 声明仍归内置项所有，替换项不能重复声明或取得其 `renderSlotChain`，因此其它插件的消息来源装饰不会显示在本插件渲染的行上。DSH ≥0.2.2 其它入口创建的普通 fork 没有持久来源字段，只有本插件回退路径能证明并继承来源账本。若继承 RPC 未到达，创建时的自动触发会暂缓；首个新轮次或手动「立即运行」会从空账本恢复后续记忆，不会永久停用该分支。
+- **回退按钮的实现**：DSH 0.4.0 为内置 `user` 行提供原生 `conversation.chat.user-actions` 列表插槽（由官方 `UserMessageNodeView` 渲染在「复制」之后），本插件向其中注册一个图标按钮（`id: 'dsh-observational-memory-rollback'`），不替换 `conversation.chat.node` 的 `user`/`steering` 渲染器，因此完整保留官方文本/引用 Factory、图片附件、消息来源装饰以及其它插件的操作按钮。`steering` 行官方不挂载该操作列表，故回退按钮出现在普通用户消息上。DSH 0.4.0 已移除 `sessions.open()`，回退流程通过 `retainAgentScope` + `conversation.input.for(scope)` 设置草稿，再调用 `uiWorkspace.openSession(childId)` 打开分支并在释放临时引用前等待草稿持久化。其它入口创建的普通 fork 没有持久来源字段，只有本插件回退路径能证明并继承来源账本。若继承 RPC 未到达，创建时的自动触发会暂缓；首个新轮次或手动「立即运行」会从空账本恢复后续记忆，不会永久停用该分支。
 - **Token 估算**：所有 token 计数为估算值（约 4 字符/token），非 ASCII 内容可能偏差。
 - **账本清理**：账本文件存放于插件目录（默认 `$DSH_HOME/observational-memory`），卸载插件不会自动清理，可手动删除。
 

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { MemoryView } from '../src/client/memory.tsx'
 import { en, zh } from '../src/client/locales.ts'
-import { MEMORY_RUN_SKIPPED, type OmMemoryState } from '../src/client/memory.ts'
+import { MEMORY_RUN_SKIPPED, type OmMemoryState } from '../src/client/memory-controller.ts'
 
 function stateWith(overrides: Partial<OmMemoryState> = {}): OmMemoryState {
   return {

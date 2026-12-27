@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-compaction-basic'
+import type {} from '@deepseek-ai/dsh-compaction'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { PlainConfig } from '../src/config.ts'
@@ -29,7 +29,7 @@ function fakeCtx(events: unknown[], sessionId = 's1') {
     id: sessionId,
     header: { origin: undefined },
     seq: 42,
-    snapshotEvents: () => events,
+    readEvents: async () => events,
   } as unknown as Session
   const ctx = {
     on: (name: string, fn: (...args: any[]) => unknown) => {
@@ -109,6 +109,7 @@ describe('compaction hook', () => {
     const waterfall = listeners.get('llm/stream')![0]
     await collect(waterfall(compactionOptions('s1'), () => nativeChunks()) as AsyncIterable<StreamChunk>)
     const onEvent = listeners.get('session/event')![0]
+    onEvent({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k1', shadowedSeqs: [0] } })
     onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k1', turn: 1 } })
     await runtime.store.flush()
 
@@ -119,6 +120,26 @@ describe('compaction hook', () => {
     expect(visible.fullFold).toBe(true)
     expect(visible.observations.map((o) => o.id)).toEqual([observation.id])
     expect(visible.compactionId).toBe('k1')
+  })
+
+  it('does not commit visible memory when compaction/end fails before summary or for another compactionId', async () => {
+    const { ctx, listeners } = fakeCtx([])
+    const runtime = new OmRuntime(PlainConfig({ storageDir: dir }), { onError: () => {} })
+    await runtime.store.append('s1', { kind: 'observations-recorded', observations: [makeObservation({ content: 'kept' })], coversUpToSeq: 0 })
+    registerCompactionHook(ctx, runtime)
+    const waterfall = listeners.get('llm/stream')![0]
+    const onEvent = listeners.get('session/event')![0]
+
+    await collect(waterfall(compactionOptions('s1'), () => nativeChunks()) as AsyncIterable<StreamChunk>)
+    onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k1', turn: 1 } })
+    await runtime.store.flush()
+    expect(runtime.store.entries('s1').some(entry => entry.kind === 'visible-memory')).toBe(false)
+
+    await collect(waterfall(compactionOptions('s1'), () => nativeChunks()) as AsyncIterable<StreamChunk>)
+    onEvent({ id: 's1' }, { type: 'compaction/summary', data: { compactionId: 'k2', shadowedSeqs: [0] } })
+    onEvent({ id: 's1' }, { type: 'compaction/end', data: { compactionId: 'k3', turn: 1 } })
+    await runtime.store.flush()
+    expect(runtime.store.entries('s1').some(entry => entry.kind === 'visible-memory')).toBe(false)
   })
 
   it('delegates to the native summarizer when memory is empty', async () => {

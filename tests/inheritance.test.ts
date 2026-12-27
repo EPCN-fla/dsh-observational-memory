@@ -47,7 +47,7 @@ function forkSession(
     },
     inheritedEventCount,
     seq: inheritedEventCount,
-    snapshotEvents: () => [],
+    readEvents: async () => [],
     requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
   } as unknown as Session
 }
@@ -270,7 +270,7 @@ describe('fork memory inheritance', () => {
     const events = [userEvent('branch continues without inherited memory')]
     const child = {
       ...forkSession('child', undefined, 1, { isSeeded: true }),
-      snapshotEvents: () => events,
+      readEvents: async () => events,
     } as unknown as Session
     const { ctx, callCount } = fakeCtxWithLlm([], [{ text: 'nothing durable' }])
     ctx.llm.resolveModelInfo = async () => ({ provider: 'p', id: 'm', name: 'Fake', context: { contextWindow: 128_000 } })
@@ -287,7 +287,7 @@ describe('fork memory inheritance', () => {
     const events = [userEvent('manual branch recovery')]
     const child = {
       ...forkSession('child', undefined, 1, { isSeeded: true }),
-      snapshotEvents: () => events,
+      readEvents: async () => events,
     } as unknown as Session
     const { ctx, callCount } = fakeCtxWithLlm([], [{ text: 'nothing durable' }])
     ctx.llm.resolveModelInfo = async () => ({ provider: 'p', id: 'm', name: 'Fake', context: { contextWindow: 128_000 } })
@@ -302,7 +302,7 @@ describe('fork memory inheritance', () => {
     const events = [userEvent('new branch input')]
     const child = {
       ...forkSession('child', undefined, 1, { isSeeded: true }),
-      snapshotEvents: () => events,
+      readEvents: async () => events,
     } as unknown as Session
     const { ctx, callCount } = fakeCtxWithLlm()
     ctx.llm.resolveModelInfo = async () => ({ provider: 'p', id: 'm', name: 'Fake', context: { contextWindow: 128_000 } })
@@ -331,11 +331,11 @@ describe('fork memory inheritance', () => {
     const prefix = [userEvent('shared prefix')]
     const source = {
       ...forkSession('parent', undefined, 0),
-      snapshotEvents: () => [...prefix, userEvent('after the cut')],
+      readEvents: async (_from?: number, to?: number) => [...prefix, userEvent('after the cut')].slice(_from ?? 0, to),
     } as unknown as Session
     const child = {
       ...forkSession('child', undefined, 1, { isSeeded: true }),
-      snapshotEvents: () => prefix,
+      readEvents: async (_from?: number, to?: number) => prefix.slice(_from ?? 0, to),
     } as unknown as Session
     const ctx = Object.assign(new Context(), { sessions: { get: (id: string) => [source, child].find(session => session.id === id) } })
     const service = new OmApiService(ctx, runtime)
@@ -346,7 +346,7 @@ describe('fork memory inheritance', () => {
 
     const other = {
       ...forkSession('other', undefined, 1, { isSeeded: true }),
-      snapshotEvents: () => [userEvent('different prefix')],
+      readEvents: async () => [userEvent('different prefix')],
     } as unknown as Session
     const invalidCtx = Object.assign(new Context(), { sessions: { get: (id: string) => [source, other].find(session => session.id === id) } })
     const invalid = new OmApiService(invalidCtx, runtime)
