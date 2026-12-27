@@ -48,6 +48,12 @@ export type RollbackOutcome = 'ok' | 'unavailable' | 'blocked' | 'fork' | 'inher
 export interface RollbackActionInjected {
   /** Perform rollback for one durable user message. */
   rollbackMessage: (messageId: string) => Promise<RollbackOutcome>
+  /**
+   * Synchronous pre-check against the loaded event window. Returns false when
+   * the message is known to have no rollback anchor (first turn), no text, or
+   * attachments; true when it is eligible or older history is still unloaded.
+   */
+  canRollbackMessage?: (messageId: string) => boolean
 }
 
 export const OmRollbackUserAction = memo(function OmRollbackUserAction(
@@ -64,7 +70,8 @@ export const OmRollbackUserAction = memo(function OmRollbackUserAction(
   }, [])
   const reasonId = useId()
   const runnable = typeof messageId === 'string' && messageId !== '' && props.rollbackMessage !== undefined
-  const available = runnable && !pending && !permanentlyUnavailable
+  const precheckOk = runnable && (props.canRollbackMessage === undefined || props.canRollbackMessage(messageId!))
+  const available = precheckOk && !pending && !permanentlyUnavailable
 
   const onRollback = (): void => {
     if (inFlight.current || !runnable || !available) return

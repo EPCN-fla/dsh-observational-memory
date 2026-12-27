@@ -252,6 +252,16 @@ export function apply(ctx: Context): void {
     }
   }
 
+  const findRollbackAnchorInWindow = (sessionId: string, messageId: string): number | 'has-more' | undefined => {
+    const snapshot = sessions.binding(sessionId)?.eventSource.getSnapshot()
+    if (!snapshot || snapshot.entries.length === 0) return 'has-more'
+    const message = findUserMessage(ctx, sessionId, messageId)
+    if (!message) return undefined
+    if (userTextOf(message.content) === '' || hasAttachments(message.content)) return undefined
+    const anchor = findRollbackAnchor(snapshot.entries.map(entry => entry.event), message.seq)
+    return anchor !== undefined ? anchor : (snapshot.hasMore ? 'has-more' : undefined)
+  }
+
   ctx.slots.inject('conversation.chat.user-actions', () =>
     ctx.slots.register(
       {
@@ -261,6 +271,7 @@ export function apply(ctx: Context): void {
         locale: NS,
         inject: ((sessionId: string) => ({
           rollbackMessage: (messageId: string) => rollbackByMessageId(sessionId, messageId),
+          canRollbackMessage: (messageId: string) => findRollbackAnchorInWindow(sessionId, messageId) !== undefined,
         })) as never,
       },
       OmRollbackUserAction as never,

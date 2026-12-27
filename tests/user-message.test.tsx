@@ -18,12 +18,14 @@ function render(options: {
   messageId?: string
   locale?: Record<string, string>
   rollbackMessage?: (id: string) => Promise<'ok' | 'unavailable' | 'blocked' | 'fork' | 'inherit' | 'restore'>
+  canRollbackMessage?: (id: string) => boolean
 } = {}) {
   const locale = options.locale ?? (en as Record<string, string>)
   return renderToStaticMarkup(
     createElement(OmRollbackUserAction, {
       messageId: options.messageId ?? 'msg-1',
       rollbackMessage: options.rollbackMessage ?? (async () => 'ok'),
+      ...(options.canRollbackMessage === undefined ? {} : { canRollbackMessage: options.canRollbackMessage }),
       t: (key: string) => locale[key] ?? key,
     }),
   )
@@ -38,6 +40,11 @@ describe('OmRollbackUserAction', () => {
 
   it('renders Chinese copy from the zh dictionary', () => {
     expect(render({ locale: zh as Record<string, string> })).toContain('aria-label="回退"')
+  })
+
+  it('respects synchronous canRollbackMessage pre-check (e.g. first-turn message)', () => {
+    const html = render({ canRollbackMessage: () => false })
+    expect(html).toContain('data-unavailable="true"')
   })
 
   it('renders disabled when messageId is absent or no handler is injected', () => {
