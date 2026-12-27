@@ -3,9 +3,10 @@
  *
  * Registers the plugin's bilingual dictionaries, the bundle configuration
  * card on this package's Plugins-page detail view (editing the
- * `observational-memory` settings namespace the host half serves), and the
- * Memory conversation view tab right of the Trajectory tab, fed by the
- * host's Typert Remote endpoints.
+ * `observational-memory` settings namespace the host half serves), the Memory
+ * conversation view tab right of the Trajectory tab (fed by the host's Typert
+ * Remote endpoints), and a 回退 action on durable user messages via
+ * `conversation.chat.user-actions`.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ReactNode } from 'react'
@@ -14,17 +15,26 @@ import { CARD_FIELDS, OmCardController, resolveSettingsScope } from './controlle
 import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import { MemoryView } from './memory.tsx'
 import { OmMemoryController, type ConnectionRpcLike, type MemoryViewMode } from './memory.ts'
-import { forkRollbackSession, type RollbackEventView } from './rollback.ts'
-import { OmUserMessageNodeView, type RollbackInjected } from './user-message.tsx'
+import {
+  findRollbackAnchor,
+  forkRollbackSession,
+  hasAttachments,
+  userTextOf,
+  type RollbackEventView,
+} from './rollback.ts'
+import { OmRollbackUserAction, type RollbackOutcome } from './user-message.tsx'
 
 export const name = 'dsh-observational-memory-ui'
-// No settingsScope/configForms in the static inject list: each exists on only
-// one host generation, and a missing static inject never activates. The
-// settings binding resolves dynamically in apply instead.
+// Static injects name Cordis services (all provided on DSH 0.4.0's Web profile).
+// `configForms` is omitted from the static list and resolved weakly via ctx.get
+// so a minimal composition without the settings card provider still renders
+// the Memory tab and rollback action instead of staying pending.
 export const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 
 /** The settings namespace joining the host half and this card. */
 const NS = LOCALE_NAMESPACE
+/** Loader entry id in cordis.patch.yml; SettingsForms keys forms by entry id. */
+const ENTRY_ID = LOCALE_NAMESPACE
 
 interface LocaleService {
   register(ns: string, dicts: Record<string, Record<string, string>>): () => void
@@ -42,6 +52,8 @@ interface SlotsService {
       priority?: number
       label?: string | (() => string)
       locale?: string
+      children?: Record<string, unknown>
+      select?: (owner: never) => unknown
       inject?: (...args: never[]) => Record<string, unknown>
     },
     component: (props: never) => ReactNode,
@@ -52,21 +64,20 @@ interface ConnectionService {
   rpc: ConnectionRpcLike
 }
 
-/** The client Session-service slice the rollback action consumes. The
- *  `sessions` key already carries the host-side SessionStore merge in this
- *  program, so the client face is resolved through ctx.get instead of a
- *  conflicting declaration merge. */
+/** The client Session-service slice the rollback action consumes. */
 interface SessionsService {
   binding(id: string): {
+    ctx: unknown
     eventSource: { getSnapshot(): { entries: readonly { event: RollbackEventView }[]; hasMore: boolean } }
   } | undefined
-  fork(opts: { sessionId: string; atSeq?: number; increaseTitle?: boolean }): Promise<string>
-  open(id: string): void
+  retain(id: string, options: { source: string; facets?: Record<string, true> }): { ready: Promise<unknown>; release(): void }
+  fork(opts: { sessionId: string; atSeq?: number; increaseTitle?: boolean; onCreated?: (childId: string) => void }): Promise<string>
+  retainAgentScope(id: string): { release(): void }
   scope(id: string): unknown
   list: { getSnapshot(): { byId: Record<string, unknown> }; subscribe(listener: () => void): () => void }
 }
 
-/** The conversation-service slice used to seed the forked session's draft. */
+/** The workspace navigation service (`uiWorkspace`) for selecting the child session. */
 interface UiWorkspaceService {
   openSession(id: string): void
 }
@@ -106,44 +117,24 @@ export function apply(ctx: Context): void {
 
   // The settings card edits the namespace and lists the Host model catalog
   // (models/catalog over the Connection RPC channel) in its provider →
-  // model → reasoning-effort dropdowns. The namespace binding follows the
-  // host generation: DSH ≥0.1.7 serves the entry's live configuration form
-  // (values persist into the profile's cordis.patch.yml); DSH ≤0.1.5 binds
-  // the legacy settings scope (the settings.yaml document).
-  const scope = resolveSettingsScope((name) => ctx.get(name), NS)
+  // model → reasoning-effort dropdowns. DSH 0.4.0 serves the entry's live
+  // configuration form through `configForms` (values persist into the
+  // profile's cordis.patch.yml).
+  const scope = resolveSettingsScope((name) => ctx.get(name), ENTRY_ID)
   const controller = scope === undefined
     ? undefined
     : new OmCardController(scope, CARD_FIELDS, ctx.connection.rpc)
   if (controller === undefined) {
-    // Neither generation's settings transport is mounted (an exotic
-    // composition): the card seats stay unregistered rather than taking
-    // the whole browser half down.
-    console.warn('[observational-memory] no settings transport (configForms/settingsScope); the configuration card is unavailable')
+    console.warn('[observational-memory] no configForms service; the configuration card is unavailable')
   }
 
   if (controller !== undefined) {
     const cardController = controller
-    // Unload/HMR: release the subscription into the (provider-shared on
-    // DSH ≥0.1.7) configuration form so dead controllers stop republishing.
     ctx.effect(() => () => cardController.dispose(), 'observational-memory: settings card')
-    ctx.slots.inject('settings.plugin.item', () =>
-      ctx.slots.register(
-        {
-          name: 'settings.plugin.item',
-          key: NS,
-          locale: NS,
-          inject: () => cardController.inject() as unknown as Record<string, unknown>,
-        },
-        ObservationalMemoryCard as never,
-      ),
-    )
 
-    // DSH ≥0.1.7 — the bundle's own configuration, keyed by package name and
-    // rendered on this package's Plugins-page detail view between its
-    // description and its rows (one menu level above the per-row configure
-    // control). The retired settings.plugin.item above is never declared on
-    // that host, this one is never declared on 0.1.5 — ctx.slots.inject waits
-    // for the declaration harmlessly in both directions.
+    // The bundle's own configuration, keyed by package name and rendered on
+    // this package's Plugins-page detail view. `settings.plugin.item` is not
+    // declared on DSH 0.4.0, so only `plugins.bundle.config` is registered.
     ctx.slots.inject('plugins.bundle.config', () =>
       ctx.slots.register(
         {
@@ -158,73 +149,123 @@ export function apply(ctx: Context): void {
     )
   }
 
-  // Rollback-enabled user message renderers. `conversation.chat.node` has no
-  // additive seam for user-message actions, so the keyed `user`/`steering`
-  // renderers are replaced while this plugin is loaded; the built-ins return
-  // on unload.
+  // Rollback action: contribute one icon button into `conversation.chat.user-actions`,
+  // the additive list seat the built-in `user` chat node entry declares and
+  // renders in its action row. Never shadow `conversation.chat.node` keys.
   const sessions = ctx.get('sessions') as unknown as SessionsService
-  const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceService | undefined
   const composerNotice = (sessionId: string, level: 'info' | 'error', text: string): void => {
+    const binding = sessions.binding(sessionId)
+    if (binding !== undefined) {
+      ctx.conversation.input.for(binding.ctx).notify(level, text)
+      return
+    }
     const scope = sessions.scope(sessionId)
     if (scope !== undefined) ctx.conversation.input.for(scope).notify(level, text)
   }
-  const rollbackInject = (sessionId: string): RollbackInjected => ({
-    rollbackWindow: () => {
-      const snapshot = sessions.binding(sessionId)?.eventSource.getSnapshot()
-      return {
-        entries: snapshot?.entries.map((entry) => entry.event) ?? [],
-        hasMore: snapshot?.hasMore ?? false,
+
+  const openSession = (childId: string): void => {
+    const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceService | undefined
+    if (uiWorkspace !== undefined && typeof uiWorkspace.openSession === 'function') {
+      uiWorkspace.openSession(childId)
+      return
+    }
+    // Fallback without uiWorkspace: select through layout/main reference is not
+    // public on sessions; retain so history stays loaded and tell the user.
+    sessions.retain(childId, { source: 'mainView', facets: { conversation: true } })
+  }
+
+  const rollbackByMessageId = async (sessionId: string, messageId: string): Promise<RollbackOutcome> => {
+    // Ensure the session's history window is open and loaded before resolving
+    // the anchor: a user action rendered from an already-open session has it;
+    // otherwise retain a reference briefly to start `Session.open()`.
+    let releaseTemp: (() => void) | undefined
+    let snapshot = sessions.binding(sessionId)?.eventSource.getSnapshot()
+    if (!snapshot || snapshot.entries.length === 0) {
+      try {
+        const ref = sessions.retain(sessionId, { source: 'mainView', facets: { conversation: true } })
+        releaseTemp = () => ref.release()
+        await Promise.race([ref.ready, new Promise(resolve => setTimeout(resolve, 2000))])
+      } catch {
+        releaseTemp?.()
+        releaseTemp = undefined
       }
-    },
-    rollback: (anchorSeq, text) => forkRollbackSession(
-      sessions,
-      sessionId,
-      anchorSeq,
-      text,
-      (scope, draft) => ctx.conversation.input.for(scope).setDraft(draft),
-      failure => composerNotice(
+      snapshot = sessions.binding(sessionId)?.eventSource.getSnapshot()
+    }
+    try {
+      const entries = (snapshot?.entries ?? []).map((entry) => entry.event)
+      const hasMore = snapshot?.hasMore ?? false
+      const message = findUserMessage(ctx, sessionId, messageId)
+      let anchor = message ? findRollbackAnchor(entries, message.seq) : undefined
+      if (message && anchor === undefined && hasMore) {
+        // Page older history in (bounded) before declaring the anchor missing.
+        const binding = sessions.binding(sessionId)
+        const sessionFace = (binding as unknown as { session?: { loadOlder?: () => Promise<void> } } | undefined)?.session
+        let lastLength = entries.length
+        for (let attempt = 0; attempt < 5 && anchor === undefined; attempt++) {
+          if (typeof sessionFace?.loadOlder !== 'function') break
+          await sessionFace.loadOlder()
+          const next = sessions.binding(sessionId)?.eventSource.getSnapshot()
+          const nextEntries = (next?.entries ?? []).map((entry) => entry.event)
+          anchor = findRollbackAnchor(nextEntries, message.seq)
+          if (!next?.hasMore || nextEntries.length === lastLength) break
+          lastLength = nextEntries.length
+        }
+      }
+      if (!message) return 'unavailable'
+      if (userTextOf(message.content) === '' || hasAttachments(message.content)) return 'unavailable'
+      if (anchor === undefined) {
+        composerNotice(sessionId, 'info', t('message.rollbackBlocked'))
+        return 'blocked'
+      }
+
+      const text = userTextOf(message.content)
+      let failedStage: 'fork' | 'inherit' | 'restore' | undefined
+      await forkRollbackSession(
+        sessions,
+        sessionId,
+        anchor,
+        text,
+        (scope, draft) => ctx.conversation.input.for(scope).setDraft(draft),
+        (failure) => { failedStage = failure },
+        openSession,
+        async childId => {
+          const result = await ctx.connection.rpc.call('/api', 'observationalMemory/inherit', {
+            args: { request: { sessionId: childId, sourceSessionId: sessionId, atSeq: anchor } },
+          })
+          if (!result.ok) throw new Error(result.error.message)
+          const inherited = (result.value as { inherited?: unknown } | undefined)?.inherited
+          if (typeof inherited !== 'boolean') throw new Error('unexpected observationalMemory/inherit response shape')
+        },
+        () => new Promise(resolve => setTimeout(resolve, 50)),
+      )
+      if (failedStage === undefined) return 'ok'
+      composerNotice(
         sessionId,
         'error',
-        t(failure === 'fork'
+        t(failedStage === 'fork'
           ? 'message.rollbackFailed'
-          : failure === 'inherit' ? 'message.rollbackInheritanceFailed' : 'message.rollbackRestoreFailed'),
-      ),
-      childId => {
-        // DSH 0.2.1: sessions.open only opens history; uiWorkspace performs
-        // the actual selection + Conversation navigation. Older hosts keep
-        // their previous sessions.open fallback through the helper.
-        if (uiWorkspace) uiWorkspace.openSession(childId)
-        else sessions.open(childId)
-      },
-      async childId => {
-        const result = await ctx.connection.rpc.call('/api', 'observationalMemory/inherit', {
-          args: { request: { sessionId: childId, sourceSessionId: sessionId, atSeq: anchorSeq } },
-        })
-        if (!result.ok) throw new Error(result.error.message)
-        const inherited = (result.value as { inherited?: unknown } | undefined)?.inherited
-        if (typeof inherited !== 'boolean') throw new Error('unexpected observationalMemory/inherit response shape')
-      },
-    ),
-    notifyRollbackBlocked: () => composerNotice(sessionId, 'info', t('message.rollbackBlocked')),
-  })
-  ctx.slots.inject('conversation.chat.node', () => {
-    // Same-key replacement requires a distinct priority; the lowest value
-    // renders, so -1 shadows the built-in renderer (priority 0) while loaded.
-    // A priority clash with another shadowing plugin must not take down this
-    // plugin's unrelated registrations, so each register is guarded.
-    const disposers: (() => void)[] = []
-    for (const key of ['user', 'steering'] as const) {
-      try {
-        disposers.push(ctx.slots.register(
-          { name: 'conversation.chat.node', key, locale: NS, priority: -1, inject: rollbackInject as never },
-          OmUserMessageNodeView as never,
-        ))
-      } catch (error) {
-        console.warn('[observational-memory] failed to register the rollback-enabled renderer for chat node "%s": %s', key, String(error))
-      }
+          : failedStage === 'inherit' ? 'message.rollbackInheritanceFailed' : 'message.rollbackRestoreFailed'),
+      )
+      return failedStage
+    } finally {
+      releaseTemp?.()
     }
-    return disposers
-  })
+  }
+
+  ctx.slots.inject('conversation.chat.user-actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.user-actions',
+        id: 'dsh-observational-memory-rollback',
+        order: 10,
+        locale: NS,
+        inject: ((sessionId: string) => ({
+          rollbackMessage: (messageId: string) => rollbackByMessageId(sessionId, messageId),
+        })) as never,
+      },
+      OmRollbackUserAction as never,
+    ),
+  )
 
   // Memory view tab: one controller per session, built on first render of the
   // tab's inject face and reused across remounts (view switches). Controllers
@@ -261,4 +302,24 @@ export function apply(ctx: Context): void {
       MemoryView as never,
     ),
   )
+}
+
+/**
+ * Find the durable `user/message` event for `messageId` from the loaded window,
+ * or from the Chat timeline projection when the event window is still loading.
+ */
+function findUserMessage(
+  ctx: Context,
+  sessionId: string,
+  messageId: string,
+): { seq: number; content: unknown } | undefined {
+  const sessions = ctx.get('sessions') as unknown as SessionsService | undefined
+  const entries = sessions?.binding(sessionId)?.eventSource.getSnapshot().entries ?? []
+  for (const entry of entries) {
+    const event = entry.event as { type?: string; seq: number; data?: { id?: unknown; content?: unknown; source?: { kind?: unknown } } }
+    if (event.type === 'user/message' && String(event.data?.id) === messageId && event.data?.source?.kind === 'user') {
+      return { seq: event.seq, content: event.data.content }
+    }
+  }
+  return undefined
 }

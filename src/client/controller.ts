@@ -35,12 +35,10 @@ export interface SettingsScopeLike {
 }
 
 /**
- * The DSH ≥0.1.7 configuration-form face (`ctx.configForms.get(entryId)`),
- * declared locally because the client type surface is not shared across host
- * generations. Snapshot fields are a structural superset of the legacy
- * settings scope's; writes resolve whether the Host accepted them.
- * (The snapshot's `mode: 'host' | 'memory'` marker retired in DSH 0.2.1 with
- * the memory-persistence experiment; this face never read it.)
+ * The DSH 0.4.0 configuration-form face (`ctx.configForms.get(entryId)`),
+ * declared locally so the client bundle never value-imports cross-plugin
+ * modules. Snapshot fields match `ConfigFormSnapshot`; `mutate` is always
+ * present on DSH 0.4.0 (`ConfigForm.mutate`).
  */
 export interface ConfigFormLike {
   getSnapshot(): ReturnType<SettingsScopeLike['getSnapshot']>
@@ -50,31 +48,25 @@ export interface ConfigFormLike {
   mutate?(ops: readonly SettingsMutation[], expectedRevision?: number): Promise<boolean>
 }
 
-/** The DSH ≥0.1.7 `configForms` client service slice this plugin consumes. */
+/** The DSH 0.4.0 `configForms` client service slice this plugin consumes. */
 export interface ConfigFormsLike {
   get<T>(entryId: string): ConfigFormLike
 }
 
-/** The DSH ≤0.1.5 `settingsScope` client service slice this plugin consumes. */
-export interface SettingsScopeBinderLike {
-  bind(spec: { namespace: string }): SettingsScopeLike
-}
-
 /**
- * Resolve the settings binding for the host generation, WEAKLY on both
- * sides: neither service is statically injected (each exists on only one
- * generation), and a bare `ctx.settingsScope` property access would throw on
- * the cordis proxy where the service is absent — `get` never throws.
- * Returns undefined when neither transport is mounted.
+ * Resolve the settings binding WEAKLY through `configForms` (the only settings
+ * transport on DSH 0.4.0). `configForms` is not in the static `inject` list so
+ * a composition without it still mounts the rest of the client; `ctx.get`
+ * never throws when a service is absent.
+ * Returns undefined when `configForms` is not mounted.
  */
 export function resolveSettingsScope(
   get: (name: string) => unknown,
   namespace: string,
 ): SettingsScopeLike | undefined {
   const configForms = get('configForms') as ConfigFormsLike | undefined
-  if (configForms !== undefined) return adaptConfigForm(configForms.get(namespace))
-  const settingsScope = get('settingsScope') as SettingsScopeBinderLike | undefined
-  return settingsScope?.bind({ namespace })
+  if (configForms === undefined || typeof configForms.get !== 'function') return undefined
+  return adaptConfigForm(configForms.get(namespace))
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findRollbackAnchor, forkRollbackSession, hasAttachments, userTextOf, type RollbackSessions } from '../src/client/rollback.ts'
 
 const turn = (n: number, seq: number) => [
@@ -55,8 +55,11 @@ describe('hasAttachments', () => {
   })
 })
 
-describe('forkRollbackSession', () => {
-  it('retains the child before restoring the draft and opening it', async () => {
+describe('forkRollbackSession (DSH 0.4.0 contract: no sessions.open)', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('retains the child, restores the draft before opening, and releases after persist settles', async () => {
     const order: string[] = []
     let retained = false
     const scope = { id: 'child-scope' }
@@ -71,26 +74,21 @@ describe('forkRollbackSession', () => {
         return { release: () => { order.push('release'); retained = false } }
       },
       scope: () => retained ? scope : undefined,
-      open: id => { order.push(`open:${id}`) },
     }
     await forkRollbackSession(sessions, 'source', 3, 'original text', (received, text) => {
       expect(received).toBe(scope)
       order.push(`draft:${text}`)
-    }, () => { throw new Error('unexpected failure') })
-    expect(order).toEqual(['retain:child', 'draft:original text', 'open:child', 'release'])
-  })
-
-  it('uses the host navigation callback when one is provided', async () => {
-    const opened: string[] = []
-    const scope = {}
-    const sessions: RollbackSessions = {
-      fork: async () => 'child',
-      retainAgentScope: () => ({ release: () => {} }),
-      scope: () => scope,
-      open: () => { throw new Error('history-only open must not be used') },
-    }
-    await forkRollbackSession(sessions, 'source', 3, 'text', () => {}, () => {}, id => { opened.push(id) })
-    expect(opened).toEqual(['child'])
+    }, () => { throw new Error('unexpected failure') }, id => {
+      expect(retained).toBe(true)
+      order.push(`open:${id}`)
+    }, undefined, async () => {
+      order.push('persist-wait')
+    })
+    // Retention is held across open and the persist flush so an unattached draft survives.
+    expect(order).toEqual(['retain:child', 'draft:original text', 'open:child', 'persist-wait'])
+    vi.advanceTimersByTime(200)
+    expect(order).toEqual(['retain:child', 'draft:original text', 'open:child', 'persist-wait', 'release'])
+    expect(retained).toBe(false)
   })
 
   it('continues with a child created before a later fork-step failure', async () => {
@@ -105,11 +103,10 @@ describe('forkRollbackSession', () => {
       },
       retainAgentScope: () => ({ release: () => {} }),
       scope: () => scope,
-      open: id => { opened.push(id) },
     }
     await forkRollbackSession(sessions, 'source', 3, 'original text', (_scope, text) => {
       drafts.push(text)
-    }, failure => { failures.push(failure) })
+    }, failure => { failures.push(failure) }, id => { opened.push(id) })
     expect(drafts).toEqual(['original text'])
     expect(opened).toEqual(['child'])
     expect(failures).toEqual([])
@@ -121,41 +118,48 @@ describe('forkRollbackSession', () => {
       fork: async () => 'child',
       retainAgentScope: () => { order.push('retain'); return { release: () => {} } },
       scope: () => ({}),
-      open: () => { order.push('open') },
     }
-    await forkRollbackSession(sessions, 'source', 3, 'text', () => { order.push('draft') }, () => {}, undefined, async childId => {
+    await forkRollbackSession(sessions, 'source', 3, 'text', () => { order.push('draft') }, () => {}, id => {
+      order.push(`open:${id}`)
+    }, async childId => {
       order.push(`inherit:${childId}`)
     })
-    expect(order).toEqual(['inherit:child', 'retain', 'draft', 'open'])
+    expect(order).toEqual(['inherit:child', 'retain', 'draft', 'open:child'])
   })
 
   it('reports an inheritance failure without opening an uninitialized child', async () => {
     const failures: string[] = []
     let retained = false
+    const opened: string[] = []
     const sessions: RollbackSessions = {
       fork: async () => 'child',
-      retainAgentScope: () => { retained = true; return { release: () => {} } },
+      retainAgentScope: () => { retained = true; return { release: () => { retained = false } } },
       scope: () => ({}),
-      open: () => {},
     }
-    await forkRollbackSession(sessions, 'source', 3, 'text', () => {}, failure => { failures.push(failure) }, undefined, async () => {
+    await forkRollbackSession(sessions, 'source', 3, 'text', () => {}, failure => { failures.push(failure) }, id => {
+      opened.push(id)
+    }, async () => {
       throw new Error('prefix mismatch')
     })
     expect(failures).toEqual(['inherit'])
     expect(retained).toBe(false)
+    expect(opened).toEqual([])
   })
 
-  it('reports an unavailable child scope instead of silently dropping the draft', async () => {
+  it('releases immediately and reports restore when scope or draft restoration fails', async () => {
     const failures: string[] = []
     let released = false
+    const opened: string[] = []
     const sessions: RollbackSessions = {
       fork: async () => 'child',
       retainAgentScope: () => ({ release: () => { released = true } }),
       scope: () => undefined,
-      open: () => { throw new Error('must not open without a draft') },
     }
-    await forkRollbackSession(sessions, 'source', 3, 'original text', () => {}, failure => { failures.push(failure) })
+    await forkRollbackSession(sessions, 'source', 3, 'original text', () => {}, failure => { failures.push(failure) }, id => {
+      opened.push(id)
+    })
     expect(failures).toEqual(['restore'])
     expect(released).toBe(true)
+    expect(opened).toEqual([])
   })
 })

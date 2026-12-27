@@ -641,31 +641,37 @@ describe('adaptConfigForm (DSH ≥0.1.7 configuration forms)', () => {
   })
 })
 
-describe('resolveSettingsScope (weak dual-generation binding)', () => {
-  it('prefers configForms when the DSH ≥0.1.7 transport is mounted', async () => {
+describe('resolveSettingsScope (configForms on DSH 0.4.0)', () => {
+  it('binds through configForms.get(entryId)', async () => {
     const { resolveSettingsScope } = await import('../src/client/controller.ts')
     const form = {
-      getSnapshot: () => ({ status: 'ready' as const, value: {}, base: {}, user: {}, revision: 1, writable: true, mode: 'host' as const }),
+      getSnapshot: () => ({ status: 'ready' as const, value: {}, base: {}, user: {}, revision: 1, writable: true }),
       subscribe: () => () => {},
       set: async () => true,
       unset: async () => true,
+      mutate: async () => true,
     }
-    const scope = resolveSettingsScope((name) => name === 'configForms' ? { get: () => form } : undefined, 'observational-memory')
+    const seen: string[] = []
+    const scope = resolveSettingsScope((name) => {
+      if (name !== 'configForms') return undefined
+      return { get: (entryId: string) => { seen.push(entryId); return form } }
+    }, 'observational-memory')
+    expect(seen).toEqual(['observational-memory'])
     expect(scope).toBeDefined()
     expect(scope!.getSnapshot().revision).toBe(1)
   })
 
-  it('falls back to the legacy settingsScope bind', async () => {
+  it('never falls back to the removed legacy settingsScope service', async () => {
     const { resolveSettingsScope } = await import('../src/client/controller.ts')
     const legacy = fakeScope({})
     const scope = resolveSettingsScope(
-      (name) => name === 'settingsScope' ? { bind: ({ namespace }: { namespace: string }) => (namespace === 'observational-memory' ? legacy : undefined) } : undefined,
+      (name) => name === 'settingsScope' ? { bind: () => legacy } : undefined,
       'observational-memory',
     )
-    expect(scope).toBe(legacy)
+    expect(scope).toBeUndefined()
   })
 
-  it('returns undefined when neither transport is mounted (no throw)', async () => {
+  it('returns undefined when configForms is not mounted (no throw)', async () => {
     const { resolveSettingsScope } = await import('../src/client/controller.ts')
     expect(resolveSettingsScope(() => undefined, 'observational-memory')).toBeUndefined()
   })
