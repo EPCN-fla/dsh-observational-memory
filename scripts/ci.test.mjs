@@ -51,9 +51,10 @@ test('compatibility reader rejects empty, ranged and malformed metadata', () => 
 }))
 
 test('the newest DSH target enforces its Node 24.22.3 floor', () => fixture(root => {
-  const selected = run(root, 'ci-compatibility.mjs', ['select', '0.4.0-rc.1'])
+  const newest = Object.keys(manifest.dshCompatibility).at(-1)
+  const selected = run(root, 'ci-compatibility.mjs', ['select', newest])
   assert.equal(selected.status, 0, selected.stderr)
-  const cohort = manifest.dshCompatibility['0.4.0-rc.1']
+  const cohort = manifest.dshCompatibility[newest]
   assert.equal(supportsNodeVersion(cohort, '24.22.2'), false)
   assert.equal(supportsNodeVersion(cohort, '24.22.3'), true)
   assert.equal(supportsNodeVersion(cohort, '24.23.0'), true)
@@ -66,19 +67,34 @@ test('the newest DSH target enforces its Node 24.22.3 floor', () => fixture(root
   writeFileSync(join(root, 'artifacts/ci/node-24.json'), JSON.stringify({
     node: 'v24.0.0', dsh: '0.2.2-rc.1', steps: [{ name: 'install', status: 'passed' }],
   }))
-  const summary = run(root, 'ci-verify.mjs', ['summary'], { DSH_TEST_VERSION: '0.4.0-rc.1' })
+  const summary = run(root, 'ci-verify.mjs', ['summary'], { DSH_TEST_VERSION: newest })
   assert.equal(summary.status, 0, summary.stderr)
   assert.doesNotMatch(summary.stdout, /Node 22|\| 22 \|/)
   assert.doesNotMatch(summary.stdout, /passed/)
 
   const invalid = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  invalid.dshCompatibility['0.4.0-rc.1'].node = 'not-a-version-floor'
+  invalid.dshCompatibility[newest].node = 'not-a-version-floor'
   writeFileSync(join(root, 'package.json'), JSON.stringify(invalid))
   assert.throws(() => readCompatibility(join(root, 'package.json')))
 }))
 
 test('the compatibility matrix contains only the exact audited hosts', () => {
-  assert.deepEqual(Object.keys(manifest.dshCompatibility), ['0.4.0-rc.1'])
+  assert.deepEqual(Object.keys(manifest.dshCompatibility), ['0.4.0-rc.1', '0.4.0-rc.2'])
+})
+
+test('the lock and installed DSH packages match the selected cohort', () => {
+  const { packages } = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  assert.equal(packages[''].engines.dsh, manifest.engines.dsh)
+  assert.deepEqual(packages[''].peerDependencies, manifest.peerDependencies)
+  assert.deepEqual(packages[''].devDependencies, manifest.devDependencies)
+  const version = process.env.DSH_TEST_VERSION ?? Object.keys(manifest.dshCompatibility).at(-1)
+  for (const [path, entry] of Object.entries(packages)) {
+    if (/(?:^|\/)node_modules\/@deepseek-ai\/dsh(?:-[^/]+)?$/.test(path)) {
+      assert.equal(entry.version, version, path)
+      const installed = JSON.parse(readFileSync(new URL(`../${path}/package.json`, import.meta.url), 'utf8'))
+      assert.equal(installed.version, version, path)
+    }
+  }
 })
 
 test('every executable matrix version remains inside every DSH peer range', () => {

@@ -9,7 +9,7 @@
  *
  * Configuration lives in the plugin entry's volatile Config fields (edited on
  * the Plugins page and persisted into the profile's `cordis.patch.yml` by
- * DSH's `SettingsForms` service). This release supports only DSH `0.4.0-rc.1`.
+ * DSH's `SettingsForms` service).
  */
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: service merges for ctx.settings / ctx.agents / ctx.llm / ctx.sessions.

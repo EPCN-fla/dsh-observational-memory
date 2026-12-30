@@ -1,5 +1,5 @@
 /**
- * Integration check against the real DSH 0.4.0-rc.1 Session implementation from
+ * Integration check against the selected DSH cohort's Session implementation from
  * `@deepseek-ai/dsh-session-store` (no `snapshotEvents` on the fake): proves
  * `readEvents()` uses a half-open `[fromSeq, toSeqExclusive)` range and that
  * `OmApiService.inherit` compares exactly `inheritedEventCount` events (`seq`
