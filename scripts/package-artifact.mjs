@@ -24,7 +24,11 @@ try {
   const cohort = process.env.DSH_TEST_VERSION
   const cohortArgs = []
   const selected = cohort === undefined ? undefined : manifest.dshCompatibility?.[cohort]
-  if (cohort !== undefined) {
+  if (cohort === undefined) {
+    // Local builds also need the type-only client peer from the development cohort.
+    const primitives = '@deepseek-ai/dsh-client-ui-primitives'
+    cohortArgs.push(`${primitives}@${manifest.devDependencies[primitives]}`)
+  } else {
     assert.ok(selected, `DSH_TEST_VERSION ${cohort} is not declared in dshCompatibility`)
     for (const name of Object.keys(manifest.devDependencies)) {
       if (name.startsWith('@deepseek-ai/dsh-')) cohortArgs.push(`${name}@${cohort}`)
@@ -44,7 +48,6 @@ try {
   execFileSync('npm', [
     'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-dev', '--save-exact',
     'typescript@5.9.3', 'react@19.3.1', 'react-dom@19.3.1', '@types/react@19.2.2', '@types/react-dom@19.2.2',
-    '@deepseek-ai/dsh-client-ui-primitives@0.4.0-rc.1',
   ], { cwd: consumer, stdio: 'inherit' })
   const require = createRequire(join(consumer, 'package.json'))
   // A published prebuilt package has no build.mjs or dev toolchain. Its
@@ -58,6 +61,8 @@ try {
   assert.ok(packedClient.includes(`id: "${manifest.name}"`))
   const packedManifest = require(`${manifest.name}/package.json`)
   assert.equal(packedManifest.version, manifest.version)
+  assert.equal(packedManifest.engines.dsh, manifest.engines.dsh)
+  assert.deepEqual(packedManifest.peerDependencies, manifest.peerDependencies)
   assert.equal(packedManifest.icon, 'icon.svg')
   const manifestPath = require.resolve(`${manifest.name}/package.json`)
   const packageRoot = dirname(manifestPath)

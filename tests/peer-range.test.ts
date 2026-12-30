@@ -1,10 +1,6 @@
 /**
- * Host-compatibility regression guard for the exact DSH 0.4.0-rc.1 target.
- *
- * The host enforces each plugin's `peerDependencies` at install and startup
- * with `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
- * Every DSH peer pins exact 0.4.0-rc.1: this release is a breaking cutover
- * from the 0.3.0 RC line and admits no other host version.
+ * DSH checks engines.dsh before considering peers. Both the host gate and
+ * the npm peer ranges must admit exactly the audited release candidates.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -27,8 +23,8 @@ const manifest = JSON.parse(
 const admits = (hostVersion: string, range: string): boolean =>
   semver.satisfies(hostVersion, range, { includePrerelease: true })
 
-const PEER_RANGE = '0.4.0-rc.1'
-const SUPPORTED_HOSTS = ['0.4.0-rc.1'] as const
+const SUPPORTED_HOSTS = ['0.4.0-rc.1', '0.4.0-rc.2'] as const
+const activeHost = process.env.DSH_TEST_VERSION ?? SUPPORTED_HOSTS.at(-1)!
 const REFUSED_HOSTS = [
   '0.1.5-rc.2',
   '0.1.7-rc.2',
@@ -44,7 +40,8 @@ const REFUSED_HOSTS = [
   '0.3.0-rc.5',
   '0.3.0',
   '0.4.0-alpha.3',
-  '0.4.0-rc.2',
+  '0.4.0-rc.1.1',
+  '0.4.0-rc.3',
   '0.4.0',
 ] as const
 
@@ -60,7 +57,7 @@ describe('DSH peer ranges', () => {
     }
     expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.3.0')
     expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.21.0')
-    const cohort = manifest.dshCompatibility[process.env.DSH_TEST_VERSION ?? '0.4.0-rc.1']
+    const cohort = manifest.dshCompatibility[activeHost]
     expect(manifest.devDependencies['@deepseek-ai/cordis']).toBe(cohort.cordis)
     expect(manifest.devDependencies['@deepseek-ai/schemastery']).toBe(cohort.schemastery)
   })
@@ -77,13 +74,14 @@ describe('DSH peer ranges', () => {
     ])
   })
 
-  it('pins exact 0.4.0-rc.1 for every DSH peer', () => {
-    expect(manifest.engines.dsh).toBe(PEER_RANGE)
-    expect(new Set(dshPeers.map(([, range]) => range))).toEqual(new Set([PEER_RANGE]))
+  it('keeps engines.dsh and every DSH peer on the same exact version list', () => {
+    expect(manifest.engines.dsh).toBe(SUPPORTED_HOSTS.join(' || '))
+    expect(new Set(dshPeers.map(([, range]) => range))).toEqual(new Set([manifest.engines.dsh]))
   })
 
   for (const host of SUPPORTED_HOSTS) {
     it(`admits dsh ${host}`, () => {
+      expect(admits(host, manifest.engines.dsh)).toBe(true)
       for (const [name, range] of dshPeers) {
         expect(admits(host, range), `${name} range "${range}" must admit ${host}`).toBe(true)
       }
@@ -92,6 +90,7 @@ describe('DSH peer ranges', () => {
 
   for (const host of REFUSED_HOSTS) {
     it(`refuses dsh ${host}`, () => {
+      expect(admits(host, manifest.engines.dsh)).toBe(false)
       for (const [name, range] of dshPeers) {
         expect(admits(host, range), `${name} range "${range}" must refuse ${host}`).toBe(false)
       }
@@ -103,12 +102,12 @@ describe('DSH peer ranges', () => {
     expect(manifest.dsh.client.inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 
-  it('keeps the @deepseek-ai devDependency cohort on exact 0.4.0-rc.1', () => {
+  it('keeps all DSH development dependencies on the selected exact host', () => {
     const versions = new Set(
       Object.entries(manifest.devDependencies)
         .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
         .map(([, version]) => version),
     )
-    expect(versions).toEqual(new Set([process.env.DSH_TEST_VERSION ?? '0.4.0-rc.1']))
+    expect(versions).toEqual(new Set([activeHost]))
   })
 })
