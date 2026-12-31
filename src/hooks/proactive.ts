@@ -56,18 +56,19 @@ export function registerCompactionTrigger(ctx: Context, runtime: OmRuntime): voi
     // Pick up live (DSH ≥0.1.7 volatile) profile edits; a no-op when unchanged.
     runtime.refreshConfig()
     const config = runtime.config
+    const sessionConfig = runtime.resolveSessionConfig(ctx, agent.session, agent)
     runtime.debug(agent.session.id, 'compaction.status', {
       status,
       passive: config.passive,
-      compactAfterTokens: config.compactAfterTokens,
-      compactAfterTokensMode: config.compactAfterTokensMode,
+      compactAfterTokens: sessionConfig.compactAfterTokens,
+      compactAfterTokensMode: sessionConfig.compactAfterTokensMode,
       origin: agent.session.header.origin ?? null,
     })
     if (status !== 'idle') return
     if (config.passive) return
     // Calibrated mode at 0 disables the trigger; ratio mode derives a
     // positive threshold from the context window on its own.
-    if (config.compactAfterTokens <= 0 && config.compactAfterTokensMode !== 'ratio') return
+    if (sessionConfig.compactAfterTokens <= 0 && sessionConfig.compactAfterTokensMode !== 'ratio') return
     if (agent.session.header.origin === 'subagent') return
 
     const sessionId: string = agent.session.id
@@ -94,10 +95,10 @@ export function registerCompactionTrigger(ctx: Context, runtime: OmRuntime): voi
     void (async () => {
       try {
         const contextWindow =
-          config.compactAfterTokensMode === 'ratio'
+          sessionConfig.compactAfterTokensMode === 'ratio'
             ? await runtime.sessionContextWindow(ctx, agent.session, agent)
             : undefined
-        const threshold = resolveCompactAfterTokens(config, contextWindow)
+        const threshold = resolveCompactAfterTokens(sessionConfig, contextWindow)
         // Ratio mode with an unresolvable window cannot derive a threshold
         // (compactAfterTokens is inert there), so the trigger stays disabled.
         if (threshold <= 0) return

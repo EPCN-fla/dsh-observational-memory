@@ -17,6 +17,8 @@ function stateWith(overrides: Partial<OmCardState> = {}): OmCardState {
     fields: {},
     catalogStatus: 'idle',
     catalog: [],
+    thresholdScope: '',
+    thresholdScopes: [],
     ...overrides,
   }
 }
@@ -46,8 +48,11 @@ describe('ObservationalMemoryCard', () => {
     expect(html).not.toContain('action.save')
   })
 
-  it('renders Chinese copy from the zh dictionary', () => {
+  it('renders the localized Chinese title and description', () => {
+    expect(zh['card.title']).toBe('观察与记忆')
     const html = render(stateWith(), zh as Record<string, string>)
+    expect(html).toContain('观察与记忆')
+    expect(html).not.toContain('Observational Memory')
     expect(html).toContain('在后台把会话沉淀为观察与反思')
   })
 
@@ -57,6 +62,8 @@ describe('ObservationalMemoryCard', () => {
   })
 
   it('keeps zh and en dictionaries in key parity', () => {
+    expect(zh['field.thresholdScope']).toBe('作用域')
+    expect(en['field.thresholdScope']).toBe('Scope')
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
   })
 })

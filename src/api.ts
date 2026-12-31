@@ -172,7 +172,19 @@ export class OmApiService extends TypertRemoteService {
     this.runtime.refreshConfig()
     await this.runtime.ensureInherited(this.ctx, session)
     const agent = this.ctx.agents.get(sessionId)
-    const config = this.runtime.config
+    const { config: sessionConfig, contextWindow } = await this.runtime.sessionThresholdContext(this.ctx, session, agent)
+    const workerConfig = this.runtime.config.model !== undefined
+      ? await (async () => {
+        const resolved = await this.runtime.resolveModel(this.ctx, session, agent)
+        return resolved.ok ? this.runtime.resolveWorkerConfig(resolved.target) : sessionConfig
+      })()
+      : sessionConfig
+    const config = {
+      ...workerConfig,
+      compactAfterTokens: sessionConfig.compactAfterTokens,
+      compactAfterTokensMode: sessionConfig.compactAfterTokensMode,
+      compactAfterTokensRatio: sessionConfig.compactAfterTokensRatio,
+    }
 
     const tokenMeter = this.ctx.get('tokenMeter') as TokenMeterLike | undefined
     let measuredTokens: number | undefined
@@ -181,11 +193,6 @@ export class OmApiService extends TypertRemoteService {
     } catch {
       measuredTokens = undefined
     }
-    const contextWindow =
-      config.compactAfterTokensMode === 'ratio'
-        ? await this.runtime.sessionContextWindow(this.ctx, session, agent)
-        : undefined
-
     const entries = await this.runtime.store.load(sessionId)
     return {
       text: buildStatusText(entries, await session.readEvents(), {

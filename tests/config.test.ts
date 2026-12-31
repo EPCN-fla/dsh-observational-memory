@@ -8,6 +8,7 @@ import {
   resolveConfig,
   resolveObservationsPoolTargetTokens,
   resolveObserverChunkMaxTokens,
+  resolveThresholds,
   unwrapVolatileConfig,
   Config,
   PlainConfig,
@@ -29,6 +30,9 @@ describe('Config schema', () => {
     expect(config.agentMaxTurns).toBe(16)
     expect(config.modelRequestTimeoutSeconds).toBe(30)
     expect(config.modelRequestMaxRetries).toBe(5)
+    expect(config.modelRequestRetryBaseDelayMs).toBe(500)
+    expect(config.modelRequestRetryMaxDelayMs).toBe(10_000)
+    expect(config.modelRequestRetryJitterRatio).toBe(0.1)
     expect(config.passive).toBe(false)
     expect(config.debugLog).toBe(false)
     expect(config.showWorkerNotifications).toBe(true)
@@ -39,6 +43,44 @@ describe('Config schema', () => {
     expect(config.observeAfterTokens).toBe(5000)
     expect(config.passive).toBe(true)
     expect(config.model).toEqual({ provider: 'p', id: 'm' })
+  })
+
+  it('overlays sparse model thresholds and falls back independently to common values', () => {
+    const config = resolveConfig({
+      observeAfterTokens: 9_000,
+      reflectAfterTokens: 12_000,
+      observationsPoolTargetTokens: 2_000,
+      thresholdOverrides: {
+        'openai/openai/gpt-5': { observeAfterTokens: 100, compactAfterTokensRatio: 0.5 },
+        'deepseek-official/deepseek-v4-flash': { observerChunkMaxTokens: 512 },
+      },
+    })
+    expect(config.thresholdOverrides).toEqual({
+      'openai/openai/gpt-5': { observeAfterTokens: 100, compactAfterTokensRatio: 0.5 },
+      'deepseek-official/deepseek-v4-flash': { observerChunkMaxTokens: 512 },
+    })
+    const selected = resolveThresholds(config, { provider: 'openai', model: 'openai/gpt-5' })
+    expect(selected.observeAfterTokens).toBe(100)
+    expect(selected.reflectAfterTokens).toBe(12_000)
+    expect(selected.observerChunkMaxTokens).toBeUndefined()
+    expect(selected.observationsPoolTargetTokens).toBe(2_000)
+    expect(selected.compactAfterTokensRatio).toBe(0.5)
+    expect(resolveThresholds(config, { provider: 'other', model: 'model' })).toBe(config)
+    expect(resolveThresholds(config, undefined)).toBe(config)
+  })
+
+  it('validates every threshold override instead of inserting common defaults', () => {
+    expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { observeAfterTokens: 0 } } })).toThrow()
+    expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { compactAfterTokensMode: 'other' } } } as never)).toThrow()
+    expect(resolveConfig({ thresholdOverrides: { 'p/m': {} } }).thresholdOverrides).toEqual({ 'p/m': {} })
+    const special = JSON.parse('{"__proto__": {"observeAfterTokens": 200}}')
+    const parsed = resolveConfig({ thresholdOverrides: special })
+    expect(parsed.thresholdOverrides).toEqual({})
+    expect(Object.prototype).not.toHaveProperty('observeAfterTokens')
+    const wrapped = resolveConfig({
+      thresholdOverrides: { get: () => ({ 'p/m': { observeAfterTokens: 200 } }) },
+    } as never)
+    expect(wrapped.thresholdOverrides).toEqual({ 'p/m': { observeAfterTokens: 200 } })
   })
 
   it('accepts custom model-request timing and retry values but rejects invalid ones', () => {
@@ -61,6 +103,8 @@ describe('Config schema', () => {
     })
     expect(legacy.modelRequestTimeoutSeconds).toBe(5)
     expect(legacy.modelRequestMaxRetries).toBe(2)
+    expect(legacy.modelRequestRetryBaseDelayMs).toBe(100)
+    expect(legacy.modelRequestRetryMaxDelayMs).toBe(250)
     expect(legacy).not.toHaveProperty('workerTimeoutMs')
     expect(legacy).not.toHaveProperty('consolidationRetryMaxAttempts')
     expect(legacy).not.toHaveProperty('consolidationRetryBaseDelayMs')
@@ -74,8 +118,43 @@ describe('Config schema', () => {
     })
     expect(modern.modelRequestTimeoutSeconds).toBe(1.5)
     expect(modern.modelRequestMaxRetries).toBe(0)
+    expect(modern.modelRequestRetryBaseDelayMs).toBe(500)
     expect(() => PlainConfig({ workerTimeoutMs: 0 })).toThrow()
     expect(() => PlainConfig({ consolidationRetryMaxAttempts: -1 })).toThrow()
+    for (const parse of [Config, PlainConfig]) {
+      const migrated = resolveConfig(parse({
+        consolidationRetryBaseDelayMs: 100,
+        consolidationRetryMaxDelayMs: 250,
+      }) as Config)
+      expect(migrated.modelRequestRetryBaseDelayMs).toBe(100)
+      expect(migrated.modelRequestRetryMaxDelayMs).toBe(250)
+    }
+    const modernDelays = resolveConfig({
+      consolidationRetryBaseDelayMs: 100,
+      consolidationRetryMaxDelayMs: 250,
+      modelRequestRetryBaseDelayMs: 400,
+      modelRequestRetryMaxDelayMs: 800,
+    })
+    expect(modernDelays.modelRequestRetryBaseDelayMs).toBe(400)
+    expect(modernDelays.modelRequestRetryMaxDelayMs).toBe(800)
+  })
+
+  it('accepts bounded retry backoff and jitter settings', () => {
+    const config = resolveConfig({
+      modelRequestRetryBaseDelayMs: 0,
+      modelRequestRetryMaxDelayMs: 20_000,
+      modelRequestRetryJitterRatio: 0,
+    })
+    expect(config.modelRequestRetryBaseDelayMs).toBe(0)
+    expect(config.modelRequestRetryMaxDelayMs).toBe(20_000)
+    expect(config.modelRequestRetryJitterRatio).toBe(0)
+    expect(resolveConfig({ modelRequestRetryJitterRatio: 1 }).modelRequestRetryJitterRatio).toBe(1)
+    expect(() => PlainConfig({ modelRequestRetryBaseDelayMs: -1 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryMaxDelayMs: 2_147_483_648 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryJitterRatio: -0.1 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryJitterRatio: 1.1 })).toThrow()
+    expect(() => resolveConfig({ modelRequestRetryBaseDelayMs: 501, modelRequestRetryMaxDelayMs: 500 })).toThrow('at least')
+    expect(resolveConfig({ modelRequestRetryBaseDelayMs: 1_000, consolidationRetryBaseDelayMs: 100 }).modelRequestRetryBaseDelayMs).toBe(1_000)
   })
 })
 
@@ -193,6 +272,17 @@ describe('live (volatile) configuration', () => {
     const config = resolveConfig({ observeAfterTokens: 5000, passive: true })
     expect(config.observeAfterTokens).toBe(5000)
     expect(config.passive).toBe(true)
+  })
+
+  it('accepts a frozen live-reference threshold dictionary without mutating its source', () => {
+    const frozen = Object.freeze({
+      'fake/fake-model': Object.freeze({ observeAfterTokens: 200 }),
+      'openai/openai/gpt-5': Object.freeze({ compactAfterTokensRatio: 0.5 }),
+    })
+    const config = resolveConfig({ thresholdOverrides: { get: () => frozen } } as never)
+    expect(config.thresholdOverrides).toEqual(frozen)
+    expect(config.thresholdOverrides).not.toBe(frozen)
+    expect(Object.isFrozen(frozen)).toBe(true)
   })
 
   it('unwraps volatile refs before schema parsing (DSH ≥0.1.7 shape)', () => {

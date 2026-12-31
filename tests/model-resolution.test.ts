@@ -35,6 +35,44 @@ function fakeCtx(calls: string[]): Context {
 const session = { id: 's1', requestHeader: () => ({ config: { provider: 'good', model: 'live' } }) } as unknown as Session
 
 describe('OmRuntime.resolveModel override suspension', () => {
+  it('resolves session thresholds independently of the actual worker route', async () => {
+    const runtime = new OmRuntime(PlainConfig({
+      storageDir: dir,
+      observeAfterTokens: 10_000,
+      compactAfterTokens: 30_000,
+      thresholdOverrides: {
+        'worker/special': { observeAfterTokens: 100, compactAfterTokens: 99_999 },
+        'good/live': { compactAfterTokens: 15_000 },
+      },
+      model: { provider: 'worker', id: 'special' },
+    }), { onError: () => {} })
+    const calls: string[] = []
+    const ctx = fakeCtx(calls)
+    const worker = await runtime.resolveModel(ctx, session, undefined)
+    expect(worker.ok).toBe(true)
+    if (!worker.ok) throw new Error('model should resolve')
+    expect(runtime.resolveWorkerConfig(worker.target).observeAfterTokens).toBe(100)
+    expect(runtime.resolveWorkerConfig(worker.target).reflectAfterTokens).toBe(20_000)
+    expect(runtime.resolveSessionConfig(ctx, session, undefined).compactAfterTokens).toBe(15_000)
+    expect(runtime.resolveSessionConfig(ctx, session, undefined).observeAfterTokens).toBe(10_000)
+  })
+
+  it('uses the session model for compaction even when the worker has a threshold override', async () => {
+    const runtime = new OmRuntime(PlainConfig({
+      storageDir: dir,
+      compactAfterTokens: 10_000,
+      model: { provider: 'worker', id: 'special' },
+      thresholdOverrides: {
+        'worker/special': { compactAfterTokens: 99_999, observeAfterTokens: 100 },
+        'good/live': { compactAfterTokens: 15_000 },
+      },
+    }), { onError: () => {} })
+    const ctx = fakeCtx([])
+    await expect(runtime.sessionThresholdContext(ctx, session, undefined)).resolves.toEqual({
+      config: expect.objectContaining({ compactAfterTokens: 15_000 }),
+    })
+  })
+
   it('counts override resolution failures toward the suspension streak', async () => {
     const warnings: string[] = []
     const runtime = new OmRuntime(

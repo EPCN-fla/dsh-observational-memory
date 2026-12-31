@@ -12,6 +12,7 @@
  * the shipped cards' form machinery, so this controller owns its own staging
  * and revision fencing through the bound settings scope.
  */
+import { THRESHOLD_CONFIG_KEYS, thresholdOverrideKey } from '../thresholds.ts'
 
 /** The slice of the settings scope contract this form consumes. */
 export type SettingsMutation =
@@ -233,13 +234,18 @@ export interface OmCardState extends CardShellState {
   fields: Record<string, FieldState>
   /** Host model-catalog request state behind the model dropdowns. */
   catalogStatus: 'idle' | 'loading' | 'ready' | 'error'
+  /** Common ('') or the provider/model route whose thresholds are being edited. */
+  thresholdScope: string
   /** Provider groups of the loaded model catalog; empty until ready. */
   catalog: readonly ModelCatalogGroup[]
+  /** Stored model-scoped routes, including those removed from the live catalog. */
+  thresholdScopes: readonly string[]
 }
 
 /** The actions the card's slot entry injects. */
 export interface OmCardActions {
   edit(field: string, text: string): void
+  selectThresholdScope(scope: string): void
   resetField(field: string): void
   save(): void
   discard(): void
@@ -253,7 +259,7 @@ export interface OmCardFace extends OmCardActions {
   }
 }
 
-type StagedEdit = { text: string; clear: boolean }
+type StagedEdit = { field: string; scope: string; text: string; clear: boolean }
 
 /** Compare the Host-normalized model route by value, not object key order. */
 function sameModelRoute(stored: unknown, expected: unknown): boolean {
@@ -280,6 +286,9 @@ export const CARD_FIELDS: FieldDef[] = [
   { key: 'agentMaxTurns', kind: 'number', integer: true, min: 1 },
   { key: 'modelRequestTimeoutSeconds', kind: 'number', min: 0.001, max: 2_147_483.647 },
   { key: 'modelRequestMaxRetries', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryBaseDelayMs', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryMaxDelayMs', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryJitterRatio', kind: 'number', min: 0, max: 1 },
   { key: 'passive', kind: 'boolean' },
   { key: 'showWorkerNotifications', kind: 'boolean' },
   { key: 'debugLog', kind: 'boolean' },
@@ -323,7 +332,43 @@ function readTimingValue(source: unknown, key: string): unknown {
     const legacy = readPath(source, 'consolidationRetryMaxAttempts')
     return typeof legacy === 'number' ? legacy : 5
   }
+  if (key === 'modelRequestRetryBaseDelayMs') {
+    const legacy = readPath(source, 'consolidationRetryBaseDelayMs')
+    return typeof legacy === 'number' ? legacy : 500
+  }
+  if (key === 'modelRequestRetryMaxDelayMs') {
+    const legacy = readPath(source, 'consolidationRetryMaxDelayMs')
+    return typeof legacy === 'number' ? legacy : 10_000
+  }
+  if (key === 'modelRequestRetryJitterRatio') return 0.1
   return undefined
+}
+
+/** Shared client guard matching resolveConfig's cross-field timer rule. */
+export function retryDelayRangeInvalid(base: unknown, maximum: unknown): boolean {
+  const baseValue = typeof base === 'number' ? base : 500
+  const maximumValue = typeof maximum === 'number' ? maximum : 10_000
+  return Number.isFinite(baseValue) && Number.isFinite(maximumValue) && maximumValue < baseValue
+}
+
+/** Effective model-scope value: explicit override, otherwise the common value. */
+function scopedRoute(source: unknown, scope: string): Record<string, unknown> {
+  const overrides = readPath(source, 'thresholdOverrides')
+  if (overrides === undefined || typeof overrides !== 'object') return {}
+  const route = Object.getOwnPropertyDescriptor(overrides, scope)?.value
+  return route !== undefined && typeof route === 'object' && !Array.isArray(route) ? route as Record<string, unknown> : {}
+}
+
+function readScopedValue(source: unknown, scope: string, key: string): unknown {
+  return Object.hasOwn(scopedRoute(source, scope), key)
+    ? Object.getOwnPropertyDescriptor(scopedRoute(source, scope), key)?.value
+    : readPath(source, key)
+}
+
+function storedScopedValue(source: unknown, scope: string, key: string): unknown {
+  return Object.hasOwn(scopedRoute(source, scope), key)
+    ? Object.getOwnPropertyDescriptor(scopedRoute(source, scope), key)?.value
+    : readPath(source, key)
 }
 
 export class OmCardController {
@@ -334,6 +379,7 @@ export class OmCardController {
   private partial = false
   private catalogStatus: OmCardState['catalogStatus'] = 'idle'
   private catalog: readonly ModelCatalogGroup[] = []
+  private thresholdScope = ''
   /** Bumps on every issued catalog request so a late response never wins. */
   private catalogGeneration = 0
   private disposed = false
@@ -369,7 +415,11 @@ export class OmCardController {
     return {
       hooks: { omCard: this.store },
       edit: (field, text) => this.editField(field, text),
-      resetField: (field) => this.stage(field, { text: this.format(this.readBase(field), field), clear: true }),
+      selectThresholdScope: (scope) => {
+        this.thresholdScope = scope
+        this.publish()
+      },
+      resetField: (field) => this.stage(field, { text: '', clear: true }),
       save: () => void this.save(),
       discard: () => {
         if (this.staged.size === 0 && !this.failed) return
@@ -393,14 +443,15 @@ export class OmCardController {
    *   new one); changing the model blanks the effort.
    */
   private editField(field: string, text: string): void {
-    this.staged.set(field, { text, clear: false })
-    if (field === 'compactAfterTokensMode') this.staged.delete(this.hiddenThresholdField())
+    const scope = this.isThreshold(field) ? this.thresholdScope : ''
+    this.staged.set(this.stageKey(field, scope), { field, scope, text, clear: false })
+    if (field === 'compactAfterTokensMode') this.clearHiddenThresholdDrafts(scope, text)
     if (field === 'model.provider') {
-      this.staged.set('model.id', { text: '', clear: false })
-      this.staged.set('model.reasoningEffort', { text: '', clear: false })
+      this.staged.set('model.id', { field: 'model.id', scope: '', text: '', clear: false })
+      this.staged.set('model.reasoningEffort', { field: 'model.reasoningEffort', scope: '', text: '', clear: false })
     }
     if (field === 'model.id') {
-      this.staged.set('model.reasoningEffort', { text: '', clear: false })
+      this.staged.set('model.reasoningEffort', { field: 'model.reasoningEffort', scope: '', text: '', clear: false })
     }
     this.failed = false
     this.partial = false
@@ -438,42 +489,70 @@ export class OmCardController {
    * The threshold field the current mode draft hides. A save must not write
    * it: only the parameter the selected mode shows is effective.
    */
-  private hiddenThresholdField(): string {
-    const stagedMode = this.staged.get('compactAfterTokensMode')
+  private hiddenThresholdField(scope = this.thresholdScope, commonSnapshot?: unknown): string {
+    const stagedMode = this.staged.get(this.stageKey('compactAfterTokensMode', scope))
     const mode = stagedMode === undefined
-      ? this.format(this.readValue('compactAfterTokensMode'), 'compactAfterTokensMode')
+      ? this.format(this.readValue('compactAfterTokensMode', scope, commonSnapshot), 'compactAfterTokensMode')
       : stagedMode.clear
-        // A staged reset makes the composition-layer mode effective on save.
-        ? this.format(this.readBase('compactAfterTokensMode'), 'compactAfterTokensMode')
+        // A model-scope reset falls back to the effective common setting.
+        ? scope === ''
+          ? this.format(this.readBase('compactAfterTokensMode'), 'compactAfterTokensMode')
+          : this.format(this.readValue('compactAfterTokensMode', scope, commonSnapshot), 'compactAfterTokensMode')
         : stagedMode.text.trim()
     return mode === 'ratio' ? 'compactAfterTokens' : 'compactAfterTokensRatio'
+  }
+
+  /** Clear the parameter a changed mode hides in every scope inheriting it. */
+  private clearHiddenThresholdDrafts(scope: string, modeText: string): void {
+    const hidden = modeText.trim() === 'ratio' ? 'compactAfterTokens' : 'compactAfterTokensRatio'
+    this.staged.delete(this.stageKey(hidden, scope))
+    if (scope !== '') return
+    for (const [key, edit] of this.staged) {
+      if (edit.scope === '' || edit.field === 'compactAfterTokensMode') continue
+      const modelMode = this.staged.get(this.stageKey('compactAfterTokensMode', edit.scope))
+      if (edit.field === hidden && (modelMode === undefined || modelMode.clear)) this.staged.delete(key)
+    }
   }
 
   private projection(): OmCardState {
     const snapshot = this.scope.getSnapshot()
     const fields: Record<string, FieldState> = {}
     for (const key of this.specs.keys()) fields[key] = this.fieldState(key)
+    const delayOrderInvalid = retryDelayRangeInvalid(
+      this.fieldState('modelRequestRetryBaseDelayMs').text === '' ? 0 : Number(this.fieldState('modelRequestRetryBaseDelayMs').text),
+      this.fieldState('modelRequestRetryMaxDelayMs').text === '' ? 10_000 : Number(this.fieldState('modelRequestRetryMaxDelayMs').text),
+    )
+    if (delayOrderInvalid) {
+      for (const key of ['modelRequestRetryBaseDelayMs', 'modelRequestRetryMaxDelayMs']) fields[key] = { ...fields[key], invalid: true }
+    }
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
       dirty: this.staged.size > 0,
-      invalid: [...this.specs.keys()].some((key) => this.fieldState(key).invalid),
+      invalid: delayOrderInvalid || [...this.staged.values()].some(edit => !edit.clear && this.writeKind(edit.field, edit.text) === undefined),
       saving: this.saving,
       failed: this.failed,
       partial: this.partial,
       fields,
       catalogStatus: this.catalogStatus,
       catalog: this.catalog,
+      thresholdScope: this.thresholdScope,
+      thresholdScopes: Object.keys(readPath(this.scope.getSnapshot().value, 'thresholdOverrides') as Record<string, unknown> | undefined ?? {}).sort(),
     }
   }
 
   private fieldState(key: string): FieldState {
-    const staged = this.staged.get(key)
+    const scope = this.isThreshold(key) ? this.thresholdScope : ''
+    const staged = this.staged.get(this.stageKey(key, scope))
     if (staged === undefined) {
-      return { text: this.format(this.readValue(key), key), overridden: hasPath(this.scope.getSnapshot().user, key), invalid: false }
+      return { text: this.format(this.readValue(key, scope), key), overridden: this.hasUserValue(key, scope), invalid: false }
     }
     if (staged.clear) {
-      return { text: staged.text, overridden: false, invalid: false }
+      return {
+        text: scope === '' ? staged.text : this.format(this.readCommonValue(key), key),
+        overridden: false,
+        invalid: false,
+      }
     }
     return { text: staged.text, overridden: this.writeKind(key, staged.text) === 'set', invalid: this.writeKind(key, staged.text) === undefined }
   }
@@ -499,7 +578,7 @@ export class OmCardController {
       const parsed = Number(trimmed)
       if (!Number.isFinite(parsed) || (spec.integer === true && !Number.isInteger(parsed))) return undefined
       if (spec.min !== undefined && (spec.exclusive ? parsed <= spec.min : parsed < spec.min)) return undefined
-      if (spec.max !== undefined && (spec.exclusive ? parsed >= spec.max : parsed > spec.max)) return undefined
+      if (spec.max !== undefined && (spec.exclusive === true ? parsed >= spec.max : parsed > spec.max)) return undefined
       return 'set'
     }
     if (spec?.kind === 'choice') {
@@ -508,24 +587,56 @@ export class OmCardController {
     return 'set'
   }
 
-  private stage(key: string, edit: StagedEdit): void {
+  private stage(key: string, edit: Pick<StagedEdit, 'text' | 'clear'>): void {
     // Staging an unchanged-at-clear value is still staged: the reset badge
     // previews the save rather than reporting stored state.
-    this.staged.set(key, edit)
+    const scope = this.isThreshold(key) ? this.thresholdScope : ''
+    this.staged.set(this.stageKey(key, scope), { ...edit, field: key, scope })
     // Reset is a mode change too: drop the draft hidden by the base-layer
     // mode, otherwise an invisible invalid ratio/threshold can block Save.
-    if (key === 'compactAfterTokensMode') this.staged.delete(this.hiddenThresholdField())
+    if (key === 'compactAfterTokensMode') this.clearHiddenThresholdDrafts(scope, this.format(this.readBase(key), key))
     this.failed = false
     this.partial = false
     this.publish()
   }
 
-  private readValue(key: string): unknown {
-    return readTimingValue(this.scope.getSnapshot().value, key)
+  private readValue(key: string, scope = '', commonSnapshot?: unknown): unknown {
+    const source = this.scope.getSnapshot().value
+    return scope === '' ? readTimingValue(source, key) : readScopedValue(commonSnapshot ?? source, scope, key)
+  }
+
+  private readCommonValue(key: string): unknown {
+    const staged = this.staged.get(this.stageKey(key, ''))
+    if (staged === undefined) return this.readValue(key)
+    if (staged.clear) return this.format(this.readBase(key), key)
+    const kind = this.writeKind(key, staged.text)
+    if (kind === undefined || kind === 'clear') return undefined
+    const spec = this.specs.get(key)
+    return spec?.kind === 'number' ? Number(staged.text.trim()) : staged.text.trim()
   }
 
   private readBase(key: string): unknown {
-    return readTimingValue(this.scope.getSnapshot().base, key)
+    const scope = this.isThreshold(key) ? this.thresholdScope : ''
+    const source = this.scope.getSnapshot().base
+    return scope === '' ? readTimingValue(source, key) : readScopedValue(source, scope, key)
+  }
+
+  private isThreshold(key: string): boolean {
+    return (THRESHOLD_CONFIG_KEYS as readonly string[]).includes(key)
+  }
+
+  private stageKey(key: string, scope: string): string {
+    return scope === '' ? key : `${key}@${scope}`
+  }
+
+  private hasUserValue(key: string, scope: string): boolean {
+    const user = this.scope.getSnapshot().user
+    return scope === '' ? hasPath(user, key) : Object.hasOwn(scopedRoute(user, scope), key)
+  }
+
+  /** Read an actual dictionary route without splitting provider/model slashes. */
+  private routeValue(source: unknown, scope: string): Record<string, unknown> {
+    return { ...scopedRoute(source, scope) }
   }
 
   private publish(): void {
@@ -553,35 +664,92 @@ export class OmCardController {
     if (!snapshot.writable) return
 
     // Plan writes; any invalid draft blocks the whole save instead of being dropped.
+    const plannedDelay = (key: string, fallback: number): number => {
+      const staged = [...this.staged.values()].find(edit => edit.scope === '' && edit.field === key)
+      if (staged === undefined) {
+        const value = this.readValue(key)
+        return typeof value === 'number' ? value : fallback
+      }
+      if (staged.clear) {
+        const base = this.readBase(key)
+        return typeof base === 'number' ? base : fallback
+      }
+      return this.writeKind(key, staged.text) === 'set' ? Number(staged.text) : Number.NaN
+    }
+    if (plannedDelay('modelRequestRetryMaxDelayMs', 10_000) < plannedDelay('modelRequestRetryBaseDelayMs', 500)) return
     const writes: { field: string; value: unknown }[] = []
     const clears: string[] = []
-    const hiddenThreshold = this.hiddenThresholdField()
+    const hiddenThreshold = this.hiddenThresholdField('')
+
     for (const [key, staged] of this.staged) {
-      if (MODEL_KEYS.includes(key as (typeof MODEL_KEYS)[number])) continue
-      const legacyKey = key === 'modelRequestTimeoutSeconds'
+      if (MODEL_KEYS.includes(staged.field as (typeof MODEL_KEYS)[number])) continue
+      if (staged.scope !== '') continue
+      const field = staged.field
+      const legacyKey = field === 'modelRequestTimeoutSeconds'
         ? 'workerTimeoutMs'
-        : key === 'modelRequestMaxRetries'
+        : field === 'modelRequestMaxRetries'
           ? 'consolidationRetryMaxAttempts'
-          : undefined
+          : field === 'modelRequestRetryBaseDelayMs'
+            ? 'consolidationRetryBaseDelayMs'
+            : field === 'modelRequestRetryMaxDelayMs'
+              ? 'consolidationRetryMaxDelayMs'
+              : undefined
       const migratingLegacy = legacyKey !== undefined && hasPath(snapshot.user, legacyKey)
       if (migratingLegacy) clears.push(legacyKey)
       // Only the threshold parameter the selected mode shows is effective;
       // a draft of the hidden one is never written.
-      if (key === hiddenThreshold) continue
+      if (field === hiddenThreshold) continue
       if (staged.clear) {
-        if (hasPath(snapshot.user, key)) clears.push(key)
+        if (hasPath(snapshot.user, field)) clears.push(field)
         continue
       }
       const trimmed = staged.text.trim()
-      const kind = this.writeKind(key, staged.text)
-      if (kind !== 'clear' && trimmed === this.format(this.readValue(key), key).trim() && !migratingLegacy) continue
+      const kind = this.writeKind(field, staged.text)
+      if (kind !== 'clear' && trimmed === this.format(this.readValue(field), field).trim() && !migratingLegacy) continue
       if (kind === undefined) return
-      if (kind === 'clear') clears.push(key)
+      if (kind === 'clear') clears.push(field)
       else {
-        const spec = this.specs.get(key)
-        writes.push({ field: key, value: spec?.kind === 'boolean' ? trimmed === 'true' : spec?.kind === 'number' ? Number(trimmed) : trimmed })
+        const spec = this.specs.get(field)
+        writes.push({ field, value: spec?.kind === 'boolean' ? trimmed === 'true' : spec?.kind === 'number' ? Number(trimmed) : trimmed })
       }
     }
+
+    const commonDraftSnapshot = {
+      ...snapshot.value as Record<string, unknown>,
+      ...Object.fromEntries(writes.filter(write => this.isThreshold(write.field)).map(write => [write.field, write.value])),
+      ...Object.fromEntries(clears.filter(key => this.isThreshold(key)).map(key => [key, undefined])),
+    }
+    const overrideScopes = [...new Set([...this.staged.values()].map(edit => edit.scope).filter(scope => scope !== ''))]
+    let overridesChanged = false
+    const nextOverrides = { ...(readPath(snapshot.user, 'thresholdOverrides') as Record<string, unknown> | undefined) }
+    for (const scope of overrideScopes) {
+      const next = this.routeValue(snapshot.user, scope)
+      const hidden = this.hiddenThresholdField(scope, commonDraftSnapshot)
+      for (const staged of this.staged.values()) {
+        if (staged.scope !== scope) continue
+        const key = staged.field
+        const kind = this.writeKind(key, staged.text)
+        if (kind === undefined) return
+        if (key === hidden) continue
+        if (staged.clear || kind === 'clear') {
+          if (Object.hasOwn(next, key)) {
+            delete next[key]
+            overridesChanged = true
+          }
+          continue
+        }
+        const trimmed = staged.text.trim()
+        // Effective value after the common part of this same save: a new
+        // override equal to the incoming common value is genuinely redundant.
+        if (trimmed === this.format(storedScopedValue(commonDraftSnapshot, scope, key), key).trim()) continue
+        const spec = this.specs.get(key)
+        next[key] = spec?.kind === 'number' ? Number(trimmed) : trimmed
+        overridesChanged = true
+      }
+      if (Object.keys(next).length === 0) delete nextOverrides[scope]
+      else nextOverrides[scope] = next
+    }
+    if (overridesChanged) writes.push({ field: 'thresholdOverrides', value: nextOverrides })
 
     const modelTouched = MODEL_KEYS.some((key) => this.staged.has(key))
     if (modelTouched) {

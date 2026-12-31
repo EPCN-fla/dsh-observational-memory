@@ -15,6 +15,18 @@
  * {@link ResolvedConfig} the runtime consumes.
  */
 import z from '@deepseek-ai/schemastery'
+import {
+  effectiveThresholds,
+  THRESHOLD_CONFIG_KEYS,
+  thresholdOverrideKey,
+  type ThresholdOverrides,
+} from './thresholds.ts'
+export {
+  effectiveThresholds,
+  THRESHOLD_CONFIG_KEYS,
+  thresholdOverrideKey,
+} from './thresholds.ts'
+export type { ThresholdModelTarget, ThresholdOverrides } from './thresholds.ts'
 
 export const SETTINGS_NAMESPACE = 'observational-memory'
 
@@ -92,17 +104,25 @@ export interface Config {
   observationsPoolTargetTokens?: number
   /** Shared turn cap for background memory-worker loops. */
   agentMaxTurns?: number
+  /** Sparse provider/model keyed threshold overrides; omitted fields use the common settings. */
+  thresholdOverrides?: Record<string, ThresholdOverrides>
   /** Hard deadline for one model-request attempt, in seconds. Defaults to 30. */
   modelRequestTimeoutSeconds?: number
-  /** Immediate retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
+  /** Retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
   modelRequestMaxRetries?: number
+  /** First retry delay before jitter, in milliseconds. Defaults to 500; 0 preserves immediate retries. */
+  modelRequestRetryBaseDelayMs?: number
+  /** Upper bound for a jittered retry delay, in milliseconds. Defaults to 10000. */
+  modelRequestRetryMaxDelayMs?: number
+  /** Symmetric random jitter ratio in [0, 1]. Defaults to 0.1; 0 disables randomness. */
+  modelRequestRetryJitterRatio?: number
   /** @deprecated Legacy whole-worker deadline in milliseconds; migrated to modelRequestTimeoutSeconds. */
   workerTimeoutMs?: number
   /** @deprecated Legacy consolidation-pass retry limit; migrated to modelRequestMaxRetries. */
   consolidationRetryMaxAttempts?: number
-  /** @deprecated Removed: request retries are immediate and have no delay. */
+  /** @deprecated Legacy initial delay; migrated to modelRequestRetryBaseDelayMs. */
   consolidationRetryBaseDelayMs?: number
-  /** @deprecated Removed: request retries are immediate and have no delay cap. */
+  /** @deprecated Legacy delay cap; migrated to modelRequestRetryMaxDelayMs. */
   consolidationRetryMaxDelayMs?: number
   /** Memory-worker model override. */
   model?: ConfiguredModel
@@ -130,7 +150,11 @@ export interface ResolvedConfig {
   agentMaxTurns: number
   modelRequestTimeoutSeconds: number
   modelRequestMaxRetries: number
+  modelRequestRetryBaseDelayMs: number
+  modelRequestRetryMaxDelayMs: number
+  modelRequestRetryJitterRatio: number
   model?: ConfiguredModel
+  thresholdOverrides?: Record<string, ThresholdOverrides>
   showWorkerNotifications: boolean
   passive: boolean
   debugLog: boolean
@@ -142,15 +166,9 @@ const modelSchema = z.object({
   id: z.string().required(),
   reasoningEffort: z.string(),
 })
-
-/**
- * The field dictionary, shared by both schema faces below. Every field is
- * editable from the plugin's settings card.
- */
-const fields = {
+const thresholdFields = {
   observeAfterTokens: z.number().step(1).min(1).default(10_000),
   reflectAfterTokens: z.number().step(1).min(1).default(20_000),
-  modelFallbackAfterFailures: z.number().step(1).min(0).default(0),
   observerChunkMaxTokens: z.number().step(1).min(256),
   compactAfterTokens: z.number().step(1).min(0).default(0),
   compactAfterTokensMode: z.union(['calibrated', 'ratio'] as const).default('calibrated'),
@@ -160,11 +178,28 @@ const fields = {
   observationsPoolMaxTokens: z.number().step(1).min(1).default(20_000),
   observationsPoolTargetTokens: z.number().step(1).min(1),
   agentMaxTurns: z.number().step(1).min(1).default(16),
+}
+const thresholdOverrideSchema = z.object(Object.fromEntries(
+  THRESHOLD_CONFIG_KEYS.map(key => [key, thresholdFields[key].default(undefined as never)]),
+) as Record<(typeof THRESHOLD_CONFIG_KEYS)[number], never>) as z<ThresholdOverrides>
+
+/**
+ * The field dictionary, shared by both schema faces below. Every field is
+ * editable from the plugin's settings card.
+ */
+const fields = {
+  ...thresholdFields,
+  modelFallbackAfterFailures: z.number().step(1).min(0).default(0),
+  thresholdOverrides: z.dict(thresholdOverrideSchema).default(undefined as never),
   // Compatibility defaults are applied in resolveConfig: leaving these two
   // optional here lets an explicitly configured legacy value win over a schema
   // default, while a newly edited value always takes precedence.
   modelRequestTimeoutSeconds: z.number().min(0.001).max(2_147_483.647),
   modelRequestMaxRetries: z.number().step(1).min(0),
+  // Defaults must not mask legacy values on the real volatile/plain schema paths.
+  modelRequestRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647),
+  modelRequestRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647),
+  modelRequestRetryJitterRatio: z.number().min(0).max(1).default(0.1),
   workerTimeoutMs: z.number().step(1).min(1).max(2_147_483_647),
   consolidationRetryMaxAttempts: z.number().step(1).min(0),
   consolidationRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647),
@@ -247,6 +282,9 @@ export function unwrapVolatileConfig(config: Config): Config {
 
 export const DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS = 30
 export const DEFAULT_MODEL_REQUEST_MAX_RETRIES = 5
+export const DEFAULT_MODEL_REQUEST_RETRY_BASE_DELAY_MS = 500
+export const DEFAULT_MODEL_REQUEST_RETRY_MAX_DELAY_MS = 10_000
+export const DEFAULT_MODEL_REQUEST_RETRY_JITTER_RATIO = 0.1
 
 /** Apply schema defaults and legacy timing migration to a partial config value. */
 export function resolveConfig(config: Config): ResolvedConfig {
@@ -254,21 +292,40 @@ export function resolveConfig(config: Config): ResolvedConfig {
   // VolatileRef is not a valid schema input for its field. The plain face
   // resolves defaults without re-wrapping the result.
   const plain = unwrapVolatileConfig(config)
+  // DSH's immutable volatile proxy exposes a frozen dictionary view.
+  // Schemastery's dict resolver normalizes the input in place even when the
+  // key schema is an identity, so hand it a shallow mutable projection only
+  // for this object. Reading the original ref remains live on every resolve.
+  const dictionary = plain.thresholdOverrides
+  if (dictionary !== undefined) {
+    plain.thresholdOverrides = Object.fromEntries(Object.keys(dictionary).map(key => [key, Object.getOwnPropertyDescriptor(dictionary, key)?.value]))
+  }
   const resolved = PlainConfig(plain) as Config
   const modelRequestTimeoutSeconds = plain.modelRequestTimeoutSeconds
     ?? (plain.workerTimeoutMs !== undefined ? plain.workerTimeoutMs / 1000 : DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS)
   const modelRequestMaxRetries = plain.modelRequestMaxRetries
     ?? plain.consolidationRetryMaxAttempts
     ?? DEFAULT_MODEL_REQUEST_MAX_RETRIES
+  const modelRequestRetryBaseDelayMs = plain.modelRequestRetryBaseDelayMs
+    ?? plain.consolidationRetryBaseDelayMs
+    ?? DEFAULT_MODEL_REQUEST_RETRY_BASE_DELAY_MS
+  const modelRequestRetryMaxDelayMs = plain.modelRequestRetryMaxDelayMs
+    ?? plain.consolidationRetryMaxDelayMs
+    ?? DEFAULT_MODEL_REQUEST_RETRY_MAX_DELAY_MS
+  if (modelRequestRetryMaxDelayMs < modelRequestRetryBaseDelayMs) {
+    throw new Error('modelRequestRetryMaxDelayMs must be at least modelRequestRetryBaseDelayMs')
+  }
   delete resolved.modelRequestTimeoutSeconds
   delete resolved.modelRequestMaxRetries
+  delete resolved.modelRequestRetryBaseDelayMs
+  delete resolved.modelRequestRetryMaxDelayMs
   delete resolved.workerTimeoutMs
   delete resolved.consolidationRetryMaxAttempts
   delete resolved.consolidationRetryBaseDelayMs
   delete resolved.consolidationRetryMaxDelayMs
   // Keep key order stable across an already-resolved second pass: OmRuntime
   // compares resolved epochs by their serialized value.
-  return { ...resolved, modelRequestTimeoutSeconds, modelRequestMaxRetries } as ResolvedConfig
+  return { ...resolved, modelRequestTimeoutSeconds, modelRequestMaxRetries, modelRequestRetryBaseDelayMs, modelRequestRetryMaxDelayMs } as ResolvedConfig
 }
 
 /**
@@ -340,4 +397,12 @@ export function resolveObservationsPoolTargetTokens(config: ResolvedConfig): num
     return configured
   }
   return Math.floor(config.observationsPoolMaxTokens / 2)
+}
+
+/** Resolve the thresholds for a concrete worker or session model route. */
+export function resolveThresholds(
+  config: ResolvedConfig,
+  target: { provider: string; model: string } | undefined,
+): ResolvedConfig {
+  return effectiveThresholds(config, target)
 }

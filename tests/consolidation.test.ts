@@ -52,6 +52,42 @@ function longConversation(length: number): EventView[] {
 }
 
 describe('consolidation pipeline', () => {
+  it('uses the resolved model lower observation threshold before the common gate', async () => {
+    const events = longConversation(2)
+    const { ctx, callCount } = fakeCtx([{ text: 'done' }])
+    const runtime = new OmRuntime(PlainConfig({
+      observeAfterTokens: 1_000_000,
+      reflectAfterTokens: 1_000_000,
+      thresholdOverrides: { 'p/m': { observeAfterTokens: 10 } },
+      storageDir: dir,
+    }), { onError: () => {} })
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession(events))
+    expect(callCount()).toBe(1)
+    expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', observations: [] })
+  })
+
+  it('records automatic model-resolution failures from the per-model threshold precheck', async () => {
+    const events = longConversation(2)
+    const { ctx, callCount } = fakeCtx([])
+    ctx.llm.resolveModelInfo = async () => { throw new Error('no route available') }
+    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
+    await expect(maybeLaunchConsolidation(ctx, runtime, fakeSession(events))).resolves.toBeUndefined()
+    expect(callCount()).toBe(0)
+    expect(runtime.lastObserverError.get('s1')).toContain('no route available')
+    expect(runtime.workerConsecutiveFailures.get('s1')).toBe(1)
+    expect(runtime.consolidationInFlight.size).toBe(0)
+  })
+
+  it('does not resolve a model when no automatic memory threshold is due', async () => {
+    const { ctx, callCount } = fakeCtx([{ text: 'unused' }])
+    let resolutions = 0
+    ctx.llm.resolveModelInfo = async () => { resolutions++; return {} }
+    const runtime = new OmRuntime(PlainConfig({ storageDir: dir }), { onError: () => {} })
+    await maybeLaunchConsolidation(ctx, runtime, fakeSession([]))
+    expect(callCount()).toBe(0)
+    expect(resolutions).toBe(0)
+  })
+
   it('records observations when the observer clock is due', async () => {
     const events = longConversation(20)
     const { ctx } = fakeCtx([

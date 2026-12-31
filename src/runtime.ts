@@ -8,7 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { resolveDshHome } from './home.ts'
-import { resolveConfig, type Config, type ResolvedConfig } from './config.ts'
+import { resolveConfig, resolveThresholds, type Config, type ResolvedConfig } from './config.ts'
 import { DebugLog } from './debug-log.ts'
 import { LedgerStore, ledgerFileName } from './ledger/store.ts'
 import type { WorkerModelTarget } from './workers/observer.ts'
@@ -410,6 +410,44 @@ export class OmRuntime {
       return window
     }
     return undefined
+  }
+
+  /** The session's effective route, independent of any worker-model override. */
+  private sessionModelTarget(ctx: Context, agent: Agent | undefined, session: Session): { provider: string; model: string } | undefined {
+    const current = currentModelSelection(agent)
+    const routed = session.requestHeader?.()?.config
+    const target = current ?? (
+      routed && routed.provider.length > 0 && routed.model.length > 0
+        ? { provider: routed.provider, model: routed.model }
+        : agent && agent.options.provider && agent.options.model
+          ? { provider: agent.options.provider, model: agent.options.model }
+          : defaultSelection(ctx)
+    )
+    return target
+  }
+
+  /** Thresholds for compaction and progress follow the session, never a worker override. */
+  resolveSessionConfig(ctx: Context, session: Session, agent: Agent | undefined): ResolvedConfig {
+    return resolveThresholds(this._config, this.sessionModelTarget(ctx, agent, session))
+  }
+
+  /** One route snapshot for both per-model thresholds and ratio-mode window lookup. */
+  async sessionThresholdContext(ctx: Context, session: Session, agent: Agent | undefined): Promise<{
+    config: ResolvedConfig
+    contextWindow?: number
+  }> {
+    const config = this.resolveSessionConfig(ctx, session, agent)
+    return {
+      config,
+      ...(config.compactAfterTokensMode === 'ratio'
+        ? { contextWindow: await this.sessionContextWindow(ctx, session, agent) }
+        : {}),
+    }
+  }
+
+  /** Worker threshold lookup uses the actual override/fallback route returned above. */
+  resolveWorkerConfig(target: { provider: string; model: string }): ResolvedConfig {
+    return resolveThresholds(this._config, target)
   }
 
   /**

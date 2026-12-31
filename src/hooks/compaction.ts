@@ -104,13 +104,16 @@ export function registerCompactionHook(ctx: Context, runtime: OmRuntime): void {
         // A forked branch renders from the memory it inherited at the cut.
         await runtime.ensureInherited(ctx, session)
         const entries = await runtime.store.load(sessionId)
+        let agent
+        try { agent = ctx.agents.get(sessionId) } catch { agent = undefined }
+        const config = runtime.resolveSessionConfig(ctx, session, agent)
         // Fold through the compaction cut — the last shadowed surface node —
         // not the raw log tip: the retained tail stays verbatim in context, so
         // folding through it would duplicate those observations into the
         // summary (pi anchors this projection at firstKeptEntryId).
         const tipSeq = await compactionCutSeq(session, options.messages)
         const projection = buildCompactionProjection(entries, tipSeq, {
-          observationsPoolMaxTokens: runtime.config.observationsPoolMaxTokens,
+          observationsPoolMaxTokens: config.observationsPoolMaxTokens,
         })
         const text = renderSummary(projection.reflections, projection.observations)
         if (text.length === 0) return yield* next()
