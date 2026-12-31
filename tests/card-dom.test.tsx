@@ -273,10 +273,11 @@ describe('ObservationalMemoryCard threshold model scope', () => {
   })
 
   it('retains a stored threshold route that is no longer in the live catalog', async () => {
-    mount(fakeScope({ user: { thresholdOverrides: { 'retired/provider/model': { observeAfterTokens: 200 } } } }), 'retired/provider/model')
+    mount(fakeScope({ user: { thresholdOverrides: { 'retired/provider/model': { observeAfterTokens: 200 } } } }))
     await flush()
     expand()
     expect(optionValues(select('om-thresholdScope')!)).toContain('retired/provider/model')
+    selectValue(select('om-thresholdScope')!, 'retired/provider/model')
     expect(select('om-thresholdScope')?.value).toBe('retired/provider/model')
     expect(container.querySelector<HTMLInputElement>('#om-observeAfterTokens')?.value).toBe('200')
     expect(container.textContent).toContain(en['state.optionUnavailable'])

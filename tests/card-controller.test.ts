@@ -205,6 +205,47 @@ describe('OmCardController', () => {
     })
   })
 
+  it('compares model overrides with common drafts saved in the same batch', async () => {
+    const scope = fakeScope({})
+    const { face, state } = makeController(scope)
+    face.edit('observeAfterTokens', '200')
+    face.selectThresholdScope('p/m')
+    face.edit('observeAfterTokens', '200')
+    expect(state().fields.observeAfterTokens.overridden).toBe(true)
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(state().failed).toBe(false)
+    expect(state().dirty).toBe(false)
+    expect(scope.getSnapshot().user).toEqual({ observeAfterTokens: 200 })
+  })
+
+  it('does not keep a redundant model override already inherited from a saved common value', async () => {
+    const scope = fakeScope({ user: { observeAfterTokens: 200, thresholdOverrides: { 'p/m': { observeAfterTokens: 200 } } } })
+    const { face, state } = makeController(scope)
+    face.edit('observeAfterTokens', '300')
+    face.selectThresholdScope('p/m')
+    expect(state().fields.observeAfterTokens.text).toBe('200')
+    expect(state().fields.observeAfterTokens.overridden).toBe(true)
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({ observeAfterTokens: 300, thresholdOverrides: { 'p/m': { observeAfterTokens: 200 } } })
+  })
+
+  it('uses a common compaction mode draft when deciding which model field to save', async () => {
+    const scope = fakeScope({ user: { compactAfterTokensMode: 'calibrated' } })
+    const { face, state } = makeController(scope)
+    face.edit('compactAfterTokensMode', 'ratio')
+    face.selectThresholdScope('p/m')
+    face.edit('compactAfterTokensRatio', '0.5')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(state().failed).toBe(false)
+    expect(scope.getSnapshot().user).toEqual({
+      compactAfterTokensMode: 'ratio',
+      thresholdOverrides: { 'p/m': { compactAfterTokensRatio: 0.5 } },
+    })
+  })
+
   it('removes only the selected model field when falling back to its common value', async () => {
     const scope = fakeScope({
       user: {
