@@ -68,7 +68,11 @@ describe('worker request scheduling and rate-limit boundaries', () => {
     gate.release()
     await Promise.all([first, second])
     await viWaitForTrailing(runtime)
+    expect(runtime.consolidationPending.size).toBe(0)
     expect(runtime.consolidationInFlight.size).toBe(0)
+    // The trailing pass finds the backlog already covered, so it settles
+    // without another model stream instead of manufacturing a third call.
+    expect(calls).toBe(2)
   })
 
   it('treats a RATE_LIMIT (429) terminal error as one request attempt, not an immediate retry loop', async () => {
