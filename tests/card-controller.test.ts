@@ -219,6 +219,35 @@ describe('OmCardController', () => {
     expect(scope.getSnapshot().user).toEqual({ observeAfterTokens: 200 })
   })
 
+  it('clears an inherited model hidden invalid draft when the common mode changes', async () => {
+    const scope = fakeScope({})
+    const { face, state } = makeController(scope)
+    face.edit('compactAfterTokensMode', 'ratio')
+    face.selectThresholdScope('p/m')
+    face.edit('compactAfterTokensRatio', 'not-a-number')
+    expect(state().invalid).toBe(true)
+    face.selectThresholdScope('')
+    face.edit('compactAfterTokensMode', 'calibrated')
+    expect(state().invalid).toBe(false)
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({ compactAfterTokensMode: 'calibrated' })
+    expect(state().dirty).toBe(false)
+  })
+
+  it('does not clear a model hidden draft protected by its own staged mode', async () => {
+    const scope = fakeScope({})
+    const { face, state } = makeController(scope)
+    face.selectThresholdScope('p/m')
+    face.edit('compactAfterTokensMode', 'ratio')
+    face.edit('compactAfterTokensRatio', '0.5')
+    face.selectThresholdScope('')
+    face.edit('compactAfterTokensMode', 'ratio')
+    face.selectThresholdScope('p/m')
+    expect(state().fields.compactAfterTokensRatio.text).toBe('0.5')
+    expect(state().invalid).toBe(false)
+  })
+
   it('does not keep a redundant model override already inherited from a saved common value', async () => {
     const scope = fakeScope({ user: { observeAfterTokens: 200, thresholdOverrides: { 'p/m': { observeAfterTokens: 200 } } } })
     const { face, state } = makeController(scope)

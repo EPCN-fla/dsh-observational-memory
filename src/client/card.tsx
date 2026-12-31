@@ -431,7 +431,7 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
             hint={t(MODE_FIELD.hintKey)}
             options={MODE_FIELD.options}
             overriddenLabel={t('state.overridden')}
-            resetLabel={t('action.reset')}
+            resetLabel={t(state.thresholdScope === '' ? 'action.reset' : 'action.resetThresholdOverride')}
             disabled={disabled}
             text={thresholdMode}
             overridden={state.fields[MODE_FIELD.key]?.overridden ?? false}

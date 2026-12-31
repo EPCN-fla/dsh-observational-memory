@@ -445,7 +445,7 @@ export class OmCardController {
   private editField(field: string, text: string): void {
     const scope = this.isThreshold(field) ? this.thresholdScope : ''
     this.staged.set(this.stageKey(field, scope), { field, scope, text, clear: false })
-    if (field === 'compactAfterTokensMode') this.staged.delete(this.stageKey(this.hiddenThresholdField(scope), scope))
+    if (field === 'compactAfterTokensMode') this.clearHiddenThresholdDrafts(scope, text)
     if (field === 'model.provider') {
       this.staged.set('model.id', { field: 'model.id', scope: '', text: '', clear: false })
       this.staged.set('model.reasoningEffort', { field: 'model.reasoningEffort', scope: '', text: '', clear: false })
@@ -500,6 +500,19 @@ export class OmCardController {
           : this.format(this.readValue('compactAfterTokensMode', scope, commonSnapshot), 'compactAfterTokensMode')
         : stagedMode.text.trim()
     return mode === 'ratio' ? 'compactAfterTokens' : 'compactAfterTokensRatio'
+  }
+
+  /** Clear the parameter a changed mode hides in every scope inheriting it. */
+  private clearHiddenThresholdDrafts(scope: string, modeText: string): void {
+    const hidden = modeText.trim() === 'ratio' ? 'compactAfterTokens' : 'compactAfterTokensRatio'
+    this.staged.delete(this.stageKey(hidden, scope))
+    if (scope !== '') return
+    for (const [key, edit] of this.staged) {
+      if (edit.scope === '' || edit.field === 'compactAfterTokensMode') continue
+      if (edit.field === hidden && !this.staged.has(this.stageKey('compactAfterTokensMode', edit.scope))) {
+        this.staged.delete(key)
+      }
+    }
   }
 
   private projection(): OmCardState {
@@ -582,7 +595,7 @@ export class OmCardController {
     this.staged.set(this.stageKey(key, scope), { ...edit, field: key, scope })
     // Reset is a mode change too: drop the draft hidden by the base-layer
     // mode, otherwise an invisible invalid ratio/threshold can block Save.
-    if (key === 'compactAfterTokensMode') this.staged.delete(this.stageKey(this.hiddenThresholdField(scope), scope))
+    if (key === 'compactAfterTokensMode') this.clearHiddenThresholdDrafts(scope, this.format(this.readBase(key), key))
     this.failed = false
     this.partial = false
     this.publish()
