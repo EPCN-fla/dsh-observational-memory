@@ -291,6 +291,14 @@ export function resolveConfig(config: Config): ResolvedConfig {
   // VolatileRef is not a valid schema input for its field. The plain face
   // resolves defaults without re-wrapping the result.
   const plain = unwrapVolatileConfig(config)
+  // DSH's immutable volatile proxy exposes a frozen dictionary view.
+  // Schemastery's dict resolver normalizes the input in place even when the
+  // key schema is an identity, so hand it a shallow mutable projection only
+  // for this object. Reading the original ref remains live on every resolve.
+  const dictionary = plain.thresholdOverrides
+  if (dictionary !== undefined) {
+    plain.thresholdOverrides = Object.fromEntries(Object.keys(dictionary).map(key => [key, Object.getOwnPropertyDescriptor(dictionary, key)?.value]))
+  }
   const resolved = PlainConfig(plain) as Config
   const modelRequestTimeoutSeconds = plain.modelRequestTimeoutSeconds
     ?? (plain.workerTimeoutMs !== undefined ? plain.workerTimeoutMs / 1000 : DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS)

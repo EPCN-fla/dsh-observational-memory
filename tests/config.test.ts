@@ -258,6 +258,17 @@ describe('live (volatile) configuration', () => {
     expect(config.passive).toBe(true)
   })
 
+  it('accepts a frozen live-reference threshold dictionary without mutating its source', () => {
+    const frozen = Object.freeze({
+      'fake/fake-model': Object.freeze({ observeAfterTokens: 200 }),
+      'openai/openai/gpt-5': Object.freeze({ compactAfterTokensRatio: 0.5 }),
+    })
+    const config = resolveConfig({ thresholdOverrides: { get: () => frozen } } as never)
+    expect(config.thresholdOverrides).toEqual(frozen)
+    expect(config.thresholdOverrides).not.toBe(frozen)
+    expect(Object.isFrozen(frozen)).toBe(true)
+  })
+
   it('unwraps volatile refs before schema parsing (DSH ≥0.1.7 shape)', () => {
     const ref = <T,>(value: T) => ({ get: () => value })
     const config = resolveConfig({
