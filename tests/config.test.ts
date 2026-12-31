@@ -121,6 +121,22 @@ describe('Config schema', () => {
     expect(modern.modelRequestRetryBaseDelayMs).toBe(500)
     expect(() => PlainConfig({ workerTimeoutMs: 0 })).toThrow()
     expect(() => PlainConfig({ consolidationRetryMaxAttempts: -1 })).toThrow()
+    for (const parse of [Config, PlainConfig]) {
+      const migrated = resolveConfig(parse({
+        consolidationRetryBaseDelayMs: 100,
+        consolidationRetryMaxDelayMs: 250,
+      }) as Config)
+      expect(migrated.modelRequestRetryBaseDelayMs).toBe(100)
+      expect(migrated.modelRequestRetryMaxDelayMs).toBe(250)
+    }
+    const modernDelays = resolveConfig({
+      consolidationRetryBaseDelayMs: 100,
+      consolidationRetryMaxDelayMs: 250,
+      modelRequestRetryBaseDelayMs: 400,
+      modelRequestRetryMaxDelayMs: 800,
+    })
+    expect(modernDelays.modelRequestRetryBaseDelayMs).toBe(400)
+    expect(modernDelays.modelRequestRetryMaxDelayMs).toBe(800)
   })
 
   it('accepts bounded retry backoff and jitter settings', () => {

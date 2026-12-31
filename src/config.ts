@@ -196,8 +196,9 @@ const fields = {
   // default, while a newly edited value always takes precedence.
   modelRequestTimeoutSeconds: z.number().min(0.001).max(2_147_483.647),
   modelRequestMaxRetries: z.number().step(1).min(0),
-  modelRequestRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(500),
-  modelRequestRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(10_000),
+  // Defaults must not mask legacy values on the real volatile/plain schema paths.
+  modelRequestRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647),
+  modelRequestRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647),
   modelRequestRetryJitterRatio: z.number().min(0).max(1).default(0.1),
   workerTimeoutMs: z.number().step(1).min(1).max(2_147_483_647),
   consolidationRetryMaxAttempts: z.number().step(1).min(0),
@@ -316,6 +317,8 @@ export function resolveConfig(config: Config): ResolvedConfig {
   }
   delete resolved.modelRequestTimeoutSeconds
   delete resolved.modelRequestMaxRetries
+  delete resolved.modelRequestRetryBaseDelayMs
+  delete resolved.modelRequestRetryMaxDelayMs
   delete resolved.workerTimeoutMs
   delete resolved.consolidationRetryMaxAttempts
   delete resolved.consolidationRetryBaseDelayMs
