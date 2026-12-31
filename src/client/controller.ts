@@ -509,9 +509,8 @@ export class OmCardController {
     if (scope !== '') return
     for (const [key, edit] of this.staged) {
       if (edit.scope === '' || edit.field === 'compactAfterTokensMode') continue
-      if (edit.field === hidden && !this.staged.has(this.stageKey('compactAfterTokensMode', edit.scope))) {
-        this.staged.delete(key)
-      }
+      const modelMode = this.staged.get(this.stageKey('compactAfterTokensMode', edit.scope))
+      if (edit.field === hidden && (modelMode === undefined || modelMode.clear)) this.staged.delete(key)
     }
   }
 

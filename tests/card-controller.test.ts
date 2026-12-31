@@ -235,6 +235,24 @@ describe('OmCardController', () => {
     expect(state().dirty).toBe(false)
   })
 
+  it('treats a reset model mode as inherited when clearing hidden invalid drafts', async () => {
+    const scope = fakeScope({
+      user: { compactAfterTokensMode: 'ratio', thresholdOverrides: { 'p/m': { compactAfterTokensMode: 'ratio' } } },
+    })
+    const { face, state } = makeController(scope)
+    face.selectThresholdScope('p/m')
+    face.resetField('compactAfterTokensMode')
+    face.edit('compactAfterTokensRatio', 'not-a-number')
+    expect(state().invalid).toBe(true)
+    face.selectThresholdScope('')
+    face.edit('compactAfterTokensMode', 'calibrated')
+    expect(state().invalid).toBe(false)
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({ compactAfterTokensMode: 'calibrated', thresholdOverrides: {} })
+    expect(state().dirty).toBe(false)
+  })
+
   it('does not clear a model hidden draft protected by its own staged mode', async () => {
     const scope = fakeScope({})
     const { face, state } = makeController(scope)

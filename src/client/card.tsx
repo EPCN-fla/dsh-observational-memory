@@ -409,9 +409,9 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
               {state.thresholdScopes.filter(scope => !state.catalog.some(provider => provider.models.some(model => `${provider.id}/${model.id}` === scope))).map(scope => (
                 <option key={scope} value={scope}>{scope} ({unavailableLabel})</option>
               ))}
-              {withCurrent([], state.thresholdScope, unavailableLabel).map(option => (
+              {!state.thresholdScopes.includes(state.thresholdScope) ? withCurrent([], state.thresholdScope, unavailableLabel).map(option => (
                 <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
+              )) : null}
             </select>
             <p className={css.hint}>{t(state.thresholdScope === '' ? 'field.thresholdScopeCommonHint' : 'field.thresholdScopeModelHint')}</p>
             {state.catalogStatus === 'loading' ? <p className={css.hint}>{t('state.catalogLoading')}</p> : null}
