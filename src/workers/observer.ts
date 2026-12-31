@@ -28,6 +28,9 @@ export interface RunObserverOptions {
   maxTurns: number
   requestTimeoutMs?: number
   requestMaxRetries?: number
+  requestRetryBaseDelayMs?: number
+  requestRetryMaxDelayMs?: number
+  requestRetryJitterRatio?: number
   signal?: AbortSignal
 }
 
@@ -199,6 +202,9 @@ ${conversation}`
     maxTurns: options.maxTurns,
     requestTimeoutMs: options.requestTimeoutMs,
     requestMaxRetries: options.requestMaxRetries,
+    requestRetryBaseDelayMs: options.requestRetryBaseDelayMs,
+    requestRetryMaxDelayMs: options.requestRetryMaxDelayMs,
+    requestRetryJitterRatio: options.requestRetryJitterRatio,
     ...(options.target.maxTokens !== undefined ? { maxTokens: options.target.maxTokens } : {}),
     ...(options.target.reasoningEffort !== undefined ? { reasoningEffort: options.target.reasoningEffort } : {}),
     ...(options.signal !== undefined ? { signal: options.signal } : {}),

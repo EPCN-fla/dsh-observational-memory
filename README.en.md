@@ -175,7 +175,10 @@ Configuration uses its own `observational-memory` namespace, isolated from the r
 | `agentMaxTurns` | `16` | Tool-call turn cap for one background worker run |
 | `thresholdOverrides` | none | Sparse threshold overrides keyed by `provider/model`; every threshold-section field is supported and omitted fields use the common value. Prefer the UI, especially when model names contain slashes |
 | `modelRequestTimeoutSeconds` | `30` | Hard deadline in seconds for each model-request attempt; retries restart the clock and local tool execution is excluded |
-| `modelRequestMaxRetries` | `5` | Immediate retries after a request timeout or transport interruption, counted independently per request and excluded from the tool-turn cap; `0` disables retries |
+| `modelRequestMaxRetries` | `5` | Retries after a request timeout or transport interruption, counted independently per request and excluded from the tool-turn cap; `0` disables retries |
+| `modelRequestRetryBaseDelayMs` | `500` | Base wait for the first retry, growing exponentially; `0` preserves immediate retries |
+| `modelRequestRetryMaxDelayMs` | `10000` | Maximum single retry wait, including jitter |
+| `modelRequestRetryJitterRatio` | `0.1` | Symmetric jitter around the base delay (±10% by default); `0` uses fixed delays and `1` allows the full configured variation range |
 | `model` | session model | Worker model override: `{ provider, id, reasoningEffort? }`; in the settings card, picked from the models added to DSH via cascading provider → model → reasoning-effort dropdowns |
 | `modelFallbackAfterFailures` | `0` | After this many consecutive memory-worker failures, suspend the model override and fall back to the session model; `0` means never. Applies only when a `model` override is configured; the count restarts on an override-path success, a config change, or a session reload |
 | `showWorkerNotifications` | `true` | Log worker progress to the host log (warnings and errors always log) |
@@ -183,7 +186,7 @@ Configuration uses its own `observational-memory` namespace, isolated from the r
 | `debugLog` | `false` | Write per-session NDJSON debug events under the storage directory |
 | `storageDir` | `$DSH_HOME/observational-memory` | Ledger storage root |
 
-Model-request timeouts plus `TIMEOUT`, `TRANSPORT` and `STREAM_CLOSED` failures retry immediately with no delay or exponential backoff. Every other error is terminal and appears in the Memory tab. Exhausted request retries and cancellation never advance the current chunk coverage, and there is no outer consolidation retry chain; a later `turn/end` or manual run can process the backlog again. The observer commits each complete chunk and its coverage independently, so a later chunk failure cannot discard earlier results. Legacy `workerTimeoutMs` and `consolidationRetryMaxAttempts` values migrate to the second-based request timeout and request retry limit respectively; legacy delay settings no longer apply.
+Model-request timeouts plus `TIMEOUT`, `TRANSPORT` and `STREAM_CLOSED` failures use exponential backoff: a 500ms initial base, doubling to a 10s cap, then symmetric jitter (±10% by default), rounded to whole milliseconds without exceeding the cap. Cancellation interrupts the wait and is checked again before the next attempt. Every other error, including `RATE_LIMIT` / 429, is terminal and appears in the Memory tab. Exhausted request retries and cancellation never advance the current chunk coverage, and there is no outer consolidation retry chain; a later `turn/end` or manual run can process the backlog again. The observer commits each complete chunk and its coverage independently, so a later chunk failure cannot discard earlier results. Legacy `workerTimeoutMs`, `consolidationRetryMaxAttempts`, `consolidationRetryBaseDelayMs` and `consolidationRetryMaxDelayMs` migrate to request timeout, retry limit, base backoff and maximum backoff respectively; explicit modern values win.
 
 ### Storage format
 

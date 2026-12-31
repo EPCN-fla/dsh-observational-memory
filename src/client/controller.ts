@@ -284,6 +284,9 @@ export const CARD_FIELDS: FieldDef[] = [
   { key: 'agentMaxTurns', kind: 'number', integer: true, min: 1 },
   { key: 'modelRequestTimeoutSeconds', kind: 'number', min: 0.001, max: 2_147_483.647 },
   { key: 'modelRequestMaxRetries', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryBaseDelayMs', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryMaxDelayMs', kind: 'number', integer: true, min: 0 },
+  { key: 'modelRequestRetryJitterRatio', kind: 'number', min: 0, max: 1 },
   { key: 'passive', kind: 'boolean' },
   { key: 'showWorkerNotifications', kind: 'boolean' },
   { key: 'debugLog', kind: 'boolean' },
@@ -327,7 +330,23 @@ function readTimingValue(source: unknown, key: string): unknown {
     const legacy = readPath(source, 'consolidationRetryMaxAttempts')
     return typeof legacy === 'number' ? legacy : 5
   }
+  if (key === 'modelRequestRetryBaseDelayMs') {
+    const legacy = readPath(source, 'consolidationRetryBaseDelayMs')
+    return typeof legacy === 'number' ? legacy : 500
+  }
+  if (key === 'modelRequestRetryMaxDelayMs') {
+    const legacy = readPath(source, 'consolidationRetryMaxDelayMs')
+    return typeof legacy === 'number' ? legacy : 10_000
+  }
+  if (key === 'modelRequestRetryJitterRatio') return 0.1
   return undefined
+}
+
+/** Shared client guard matching resolveConfig's cross-field timer rule. */
+export function retryDelayRangeInvalid(base: unknown, maximum: unknown): boolean {
+  const baseValue = typeof base === 'number' ? base : 500
+  const maximumValue = typeof maximum === 'number' ? maximum : 10_000
+  return Number.isFinite(baseValue) && Number.isFinite(maximumValue) && maximumValue < baseValue
 }
 
 /** Effective model-scope value: explicit override, otherwise the common value. */
@@ -485,11 +504,18 @@ export class OmCardController {
     const snapshot = this.scope.getSnapshot()
     const fields: Record<string, FieldState> = {}
     for (const key of this.specs.keys()) fields[key] = this.fieldState(key)
+    const delayOrderInvalid = retryDelayRangeInvalid(
+      this.fieldState('modelRequestRetryBaseDelayMs').text === '' ? 0 : Number(this.fieldState('modelRequestRetryBaseDelayMs').text),
+      this.fieldState('modelRequestRetryMaxDelayMs').text === '' ? 10_000 : Number(this.fieldState('modelRequestRetryMaxDelayMs').text),
+    )
+    if (delayOrderInvalid) {
+      for (const key of ['modelRequestRetryBaseDelayMs', 'modelRequestRetryMaxDelayMs']) fields[key] = { ...fields[key], invalid: true }
+    }
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
       dirty: this.staged.size > 0,
-      invalid: [...this.staged.values()].some(edit => !edit.clear && this.writeKind(edit.field, edit.text) === undefined),
+      invalid: delayOrderInvalid || [...this.staged.values()].some(edit => !edit.clear && this.writeKind(edit.field, edit.text) === undefined),
       saving: this.saving,
       failed: this.failed,
       partial: this.partial,
@@ -537,7 +563,7 @@ export class OmCardController {
       const parsed = Number(trimmed)
       if (!Number.isFinite(parsed) || (spec.integer === true && !Number.isInteger(parsed))) return undefined
       if (spec.min !== undefined && (spec.exclusive ? parsed <= spec.min : parsed < spec.min)) return undefined
-      if (spec.max !== undefined && (spec.exclusive ? parsed >= spec.max : parsed > spec.max)) return undefined
+      if (spec.max !== undefined && (spec.exclusive === true ? parsed >= spec.max : parsed > spec.max)) return undefined
       return 'set'
     }
     if (spec?.kind === 'choice') {
@@ -623,6 +649,19 @@ export class OmCardController {
     if (!snapshot.writable) return
 
     // Plan writes; any invalid draft blocks the whole save instead of being dropped.
+    const plannedDelay = (key: string, fallback: number): number => {
+      const staged = [...this.staged.values()].find(edit => edit.scope === '' && edit.field === key)
+      if (staged === undefined) {
+        const value = this.readValue(key)
+        return typeof value === 'number' ? value : fallback
+      }
+      if (staged.clear) {
+        const base = this.readBase(key)
+        return typeof base === 'number' ? base : fallback
+      }
+      return this.writeKind(key, staged.text) === 'set' ? Number(staged.text) : Number.NaN
+    }
+    if (plannedDelay('modelRequestRetryMaxDelayMs', 10_000) < plannedDelay('modelRequestRetryBaseDelayMs', 500)) return
     const writes: { field: string; value: unknown }[] = []
     const clears: string[] = []
     const hiddenThreshold = this.hiddenThresholdField('')
@@ -667,7 +706,11 @@ export class OmCardController {
         ? 'workerTimeoutMs'
         : field === 'modelRequestMaxRetries'
           ? 'consolidationRetryMaxAttempts'
-          : undefined
+          : field === 'modelRequestRetryBaseDelayMs'
+            ? 'consolidationRetryBaseDelayMs'
+            : field === 'modelRequestRetryMaxDelayMs'
+              ? 'consolidationRetryMaxDelayMs'
+              : undefined
       const migratingLegacy = legacyKey !== undefined && hasPath(snapshot.user, legacyKey)
       if (migratingLegacy) clears.push(legacyKey)
       // Only the threshold parameter the selected mode shows is effective;

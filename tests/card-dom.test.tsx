@@ -114,9 +114,10 @@ async function flush(): Promise<void> {
   })
 }
 
-function mount(scope: SettingsScopeLike) {
+function mount(scope: SettingsScopeLike, initialThresholdScope?: string) {
   const controller = new OmCardController(scope, CARD_FIELDS, catalogRpc)
   const face = controller.inject()
+  if (initialThresholdScope !== undefined) face.selectThresholdScope(initialThresholdScope)
   const useOmCard = <S,>(selector: (state: OmCardState) => S): S =>
     useSyncExternalStore(face.hooks.omCard.subscribe, () => selector(face.hooks.omCard.getSnapshot()))
   act(() => {
@@ -272,16 +273,10 @@ describe('ObservationalMemoryCard threshold model scope', () => {
   })
 
   it('retains a stored threshold route that is no longer in the live catalog', async () => {
-    mount(fakeScope({ user: { thresholdOverrides: { 'retired/provider/model': { observeAfterTokens: 200 } } } }))
+    mount(fakeScope({ user: { thresholdOverrides: { 'retired/provider/model': { observeAfterTokens: 200 } } } }), 'retired/provider/model')
     await flush()
     expand()
-    // Simulate selecting an unavailable stored route from the scope adapter.
-    const selectElement = select('om-thresholdScope')!
-    const option = document.createElement('option')
-    option.value = 'retired/provider/model'
-    option.textContent = 'retired/provider/model'
-    selectElement.append(option)
-    selectValue(selectElement, 'retired/provider/model')
+    expect(optionValues(select('om-thresholdScope')!)).toContain('retired/provider/model')
     expect(select('om-thresholdScope')?.value).toBe('retired/provider/model')
     expect(container.querySelector<HTMLInputElement>('#om-observeAfterTokens')?.value).toBe('200')
     expect(container.textContent).toContain(en['state.optionUnavailable'])
@@ -393,6 +388,7 @@ describe('ObservationalMemoryBundleConfig (DSH ≥0.1.7 bundle page entry)', () 
     expect(container.querySelector('#om-observeAfterTokens')).not.toBeNull()
     expect(container.querySelector('#om-modelRequestTimeoutSeconds')).not.toBeNull()
     expect(container.querySelector('#om-modelRequestMaxRetries')).not.toBeNull()
+    expect(container.querySelector('#om-modelRequestRetryJitterRatio')).not.toBeNull()
     expect(container.querySelector('#om-consolidationRetryBaseDelayMs')).toBeNull()
     expect(container.querySelector('#om-consolidationRetryMaxDelayMs')).toBeNull()
     expect(container.querySelector('#om-storageDir')).not.toBeNull()

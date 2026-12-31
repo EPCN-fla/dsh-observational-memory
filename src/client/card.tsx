@@ -77,6 +77,9 @@ const MODE_FIELD: { key: string; labelKey: LocaleKey; hintKey: LocaleKey; option
 const ADVANCED_NUMBER_FIELDS: NumberFieldDef[] = [
   { key: 'modelRequestTimeoutSeconds', labelKey: 'field.modelRequestTimeoutSeconds', hintKey: 'field.modelRequestTimeoutSecondsHint' },
   { key: 'modelRequestMaxRetries', labelKey: 'field.modelRequestMaxRetries', hintKey: 'field.modelRequestMaxRetriesHint' },
+  { key: 'modelRequestRetryBaseDelayMs', labelKey: 'field.modelRequestRetryBaseDelayMs', hintKey: 'field.modelRequestRetryBaseDelayMsHint' },
+  { key: 'modelRequestRetryMaxDelayMs', labelKey: 'field.modelRequestRetryMaxDelayMs', hintKey: 'field.modelRequestRetryMaxDelayMsHint' },
+  { key: 'modelRequestRetryJitterRatio', labelKey: 'field.modelRequestRetryJitterRatio', hintKey: 'field.modelRequestRetryJitterRatioHint' },
 ]
 
 const BOOLEAN_FIELDS: { key: string; labelKey: LocaleKey; hintKey: LocaleKey }[] = [
@@ -312,7 +315,13 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
       hint={t(field.hintKey)}
       overriddenLabel={t('state.overridden')}
       resetLabel={t(state.thresholdScope === '' ? 'action.reset' : 'action.resetThresholdOverride')}
-      invalidLabel={t(field.key === 'compactAfterTokensRatio' ? 'state.invalidRatio' : 'state.invalidNumber')}
+      invalidLabel={t(field.key === 'compactAfterTokensRatio'
+        ? 'state.invalidRatio'
+        : field.key === 'modelRequestRetryJitterRatio'
+          ? 'state.invalidJitter'
+          : (field.key === 'modelRequestRetryBaseDelayMs' || field.key === 'modelRequestRetryMaxDelayMs')
+            ? 'state.invalidRetryDelayOrder'
+            : 'state.invalidNumber')}
       disabled={disabled}
       {...state.fields[field.key]}
       onEdit={(text) => props.edit(field.key, text)}

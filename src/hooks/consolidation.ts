@@ -340,6 +340,9 @@ async function runObserverStage(
       maxTurns: config.agentMaxTurns,
       requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
       requestMaxRetries: config.modelRequestMaxRetries,
+      requestRetryBaseDelayMs: config.modelRequestRetryBaseDelayMs,
+      requestRetryMaxDelayMs: config.modelRequestRetryMaxDelayMs,
+      requestRetryJitterRatio: config.modelRequestRetryJitterRatio,
       signal: options.signal,
     })
     options.signal?.throwIfAborted()
@@ -410,6 +413,9 @@ async function runReflectorStage(
     maxTurns: config.agentMaxTurns,
     requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
     requestMaxRetries: config.modelRequestMaxRetries,
+    requestRetryBaseDelayMs: config.modelRequestRetryBaseDelayMs,
+    requestRetryMaxDelayMs: config.modelRequestRetryMaxDelayMs,
+    requestRetryJitterRatio: config.modelRequestRetryJitterRatio,
     signal: options.signal,
   })
   options.signal?.throwIfAborted()
@@ -481,6 +487,9 @@ async function runDropperStage(
     maxTurns: config.agentMaxTurns,
     requestTimeoutMs: config.modelRequestTimeoutSeconds * 1000,
     requestMaxRetries: config.modelRequestMaxRetries,
+    requestRetryBaseDelayMs: config.modelRequestRetryBaseDelayMs,
+    requestRetryMaxDelayMs: config.modelRequestRetryMaxDelayMs,
+    requestRetryJitterRatio: config.modelRequestRetryJitterRatio,
     signal,
   })
   signal?.throwIfAborted()

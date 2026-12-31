@@ -175,7 +175,10 @@ DSH 只能按轮次边界切分会话，因此按钮在以下情况保持禁用�
 | `agentMaxTurns` | `16` | 后台 worker 单次运行的工具调用轮数上限 |
 | `thresholdOverrides` | 无 | 按 `provider/model` 键保存的稀疏阈值覆盖；支持全部阈值区参数，未设置项回退通用值。仅通过界面配置，不建议手改含斜杠的模型键 |
 | `modelRequestTimeoutSeconds` | `30` | 每次模型请求尝试的硬超时（秒）；重试重新计时，不包含本地工具执行 |
-| `modelRequestMaxRetries` | `5` | 每次模型请求超时或传输中断后的立即重试次数，每个请求独立计算且不消耗工具轮；`0` 禁用重试 |
+| `modelRequestMaxRetries` | `5` | 每次模型请求超时或传输中断后的重试次数，每个请求独立计算且不消耗工具轮；`0` 禁用重试 |
+| `modelRequestRetryBaseDelayMs` | `500` | 第一次重试的基础等待，后续指数增长；`0` 保留立即重试 |
+| `modelRequestRetryMaxDelayMs` | `10000` | 单次退避等待上限，包含 jitter |
+| `modelRequestRetryJitterRatio` | `0.1` | 对称随机抖动，默认在基准等待的 ±10% 内浮动；`0` 使用固定退避，`1` 为最大浮动范围 |
 | `model` | 会话模型 | 记忆 worker 的模型覆盖：`{ provider, id, reasoningEffort? }`；设置卡片中从 DSH 已添加的模型列表按 提供商 → 模型 → 推理强度 逐级下拉选择 |
 | `modelFallbackAfterFailures` | `0` | 记忆 worker 连续失败这么多次后，挂起模型覆盖并回退到会话模型；`0` 表示永不回退。仅在配置了 `model` 覆盖时生效；override 路径成功、修改配置或会话重载后重新计数 |
 | `showWorkerNotifications` | `true` | 在主机日志记录 worker 进度（警告与错误始终记录） |
@@ -183,7 +186,7 @@ DSH 只能按轮次边界切分会话，因此按钮在以下情况保持禁用�
 | `debugLog` | `false` | 在存储目录下写每个会话的 NDJSON 调试事件 |
 | `storageDir` | `$DSH_HOME/observational-memory` | 账本存储根目录 |
 
-模型请求超时以及 `TIMEOUT`、`TRANSPORT`、`STREAM_CLOSED` 故障会立即重试，没有延迟或指数退避；其他错误不重试，并显示在记忆页。请求重试耗尽或取消不会推进当前 chunk 的覆盖水位，也不会触发外层整理重试；后续 `turn/end` 或手动运行可再次处理 backlog。Observer 每完成一个 chunk 就独立提交记录和 coverage，后续 chunk 失败不会拖丢此前成果。旧 `workerTimeoutMs` 与 `consolidationRetryMaxAttempts` 会分别兼容映射到上述秒单位超时和请求重试次数；旧延迟配置不再生效。
+模型请求超时以及 `TIMEOUT`、`TRANSPORT`、`STREAM_CLOSED` 故障采用指数退避：首次基础等待 500ms，之后翻倍，单次最多 10s，再按 jitter 参数对称随机浮动（默认 ±10%，取整毫秒且不超过上限）。取消可中断等待，下一次尝试前会再次检查取消。其他错误（含 `RATE_LIMIT` / 429）不重试，并显示在记忆页。请求重试耗尽或取消不会推进当前 chunk 的覆盖水位，也不会触发外层整理重试；后续 `turn/end` 或手动运行可再次处理 backlog。Observer 每完成一个 chunk 就独立提交记录和 coverage，后续 chunk 失败不会拖丢此前成果。旧 `workerTimeoutMs`、`consolidationRetryMaxAttempts`、`consolidationRetryBaseDelayMs`、`consolidationRetryMaxDelayMs` 分别兼容映射到秒单位超时、重试次数、基础退避和最大退避；显式的新参数优先。
 
 ### 配置存储格式
 

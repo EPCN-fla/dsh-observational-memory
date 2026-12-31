@@ -108,15 +108,21 @@ export interface Config {
   thresholdOverrides?: Record<string, ThresholdOverrides>
   /** Hard deadline for one model-request attempt, in seconds. Defaults to 30. */
   modelRequestTimeoutSeconds?: number
-  /** Immediate retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
+  /** Retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
   modelRequestMaxRetries?: number
+  /** First retry delay before jitter, in milliseconds. Defaults to 500; 0 preserves immediate retries. */
+  modelRequestRetryBaseDelayMs?: number
+  /** Upper bound for a jittered retry delay, in milliseconds. Defaults to 10000. */
+  modelRequestRetryMaxDelayMs?: number
+  /** Symmetric random jitter ratio in [0, 1]. Defaults to 0.1; 0 disables randomness. */
+  modelRequestRetryJitterRatio?: number
   /** @deprecated Legacy whole-worker deadline in milliseconds; migrated to modelRequestTimeoutSeconds. */
   workerTimeoutMs?: number
   /** @deprecated Legacy consolidation-pass retry limit; migrated to modelRequestMaxRetries. */
   consolidationRetryMaxAttempts?: number
-  /** @deprecated Removed: request retries are immediate and have no delay. */
+  /** @deprecated Legacy initial delay; migrated to modelRequestRetryBaseDelayMs. */
   consolidationRetryBaseDelayMs?: number
-  /** @deprecated Removed: request retries are immediate and have no delay cap. */
+  /** @deprecated Legacy delay cap; migrated to modelRequestRetryMaxDelayMs. */
   consolidationRetryMaxDelayMs?: number
   /** Memory-worker model override. */
   model?: ConfiguredModel
@@ -144,6 +150,9 @@ export interface ResolvedConfig {
   agentMaxTurns: number
   modelRequestTimeoutSeconds: number
   modelRequestMaxRetries: number
+  modelRequestRetryBaseDelayMs: number
+  modelRequestRetryMaxDelayMs: number
+  modelRequestRetryJitterRatio: number
   model?: ConfiguredModel
   thresholdOverrides?: Record<string, ThresholdOverrides>
   showWorkerNotifications: boolean
@@ -172,7 +181,7 @@ const thresholdFields = {
 }
 const thresholdOverrideSchema = z.object(Object.fromEntries(
   THRESHOLD_CONFIG_KEYS.map(key => [key, thresholdFields[key].default(undefined as never)]),
-))
+) as Record<(typeof THRESHOLD_CONFIG_KEYS)[number], never>) as z<ThresholdOverrides>
 
 /**
  * The field dictionary, shared by both schema faces below. Every field is
@@ -187,6 +196,9 @@ const fields = {
   // default, while a newly edited value always takes precedence.
   modelRequestTimeoutSeconds: z.number().min(0.001).max(2_147_483.647),
   modelRequestMaxRetries: z.number().step(1).min(0),
+  modelRequestRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(500),
+  modelRequestRetryMaxDelayMs: z.number().step(1).min(0).max(2_147_483_647).default(10_000),
+  modelRequestRetryJitterRatio: z.number().min(0).max(1).default(0.1),
   workerTimeoutMs: z.number().step(1).min(1).max(2_147_483_647),
   consolidationRetryMaxAttempts: z.number().step(1).min(0),
   consolidationRetryBaseDelayMs: z.number().step(1).min(0).max(2_147_483_647),
@@ -269,6 +281,9 @@ export function unwrapVolatileConfig(config: Config): Config {
 
 export const DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS = 30
 export const DEFAULT_MODEL_REQUEST_MAX_RETRIES = 5
+export const DEFAULT_MODEL_REQUEST_RETRY_BASE_DELAY_MS = 500
+export const DEFAULT_MODEL_REQUEST_RETRY_MAX_DELAY_MS = 10_000
+export const DEFAULT_MODEL_REQUEST_RETRY_JITTER_RATIO = 0.1
 
 /** Apply schema defaults and legacy timing migration to a partial config value. */
 export function resolveConfig(config: Config): ResolvedConfig {
@@ -282,6 +297,15 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const modelRequestMaxRetries = plain.modelRequestMaxRetries
     ?? plain.consolidationRetryMaxAttempts
     ?? DEFAULT_MODEL_REQUEST_MAX_RETRIES
+  const modelRequestRetryBaseDelayMs = plain.modelRequestRetryBaseDelayMs
+    ?? plain.consolidationRetryBaseDelayMs
+    ?? DEFAULT_MODEL_REQUEST_RETRY_BASE_DELAY_MS
+  const modelRequestRetryMaxDelayMs = plain.modelRequestRetryMaxDelayMs
+    ?? plain.consolidationRetryMaxDelayMs
+    ?? DEFAULT_MODEL_REQUEST_RETRY_MAX_DELAY_MS
+  if (modelRequestRetryMaxDelayMs < modelRequestRetryBaseDelayMs) {
+    throw new Error('modelRequestRetryMaxDelayMs must be at least modelRequestRetryBaseDelayMs')
+  }
   delete resolved.modelRequestTimeoutSeconds
   delete resolved.modelRequestMaxRetries
   delete resolved.workerTimeoutMs
@@ -290,7 +314,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
   delete resolved.consolidationRetryMaxDelayMs
   // Keep key order stable across an already-resolved second pass: OmRuntime
   // compares resolved epochs by their serialized value.
-  return { ...resolved, modelRequestTimeoutSeconds, modelRequestMaxRetries } as ResolvedConfig
+  return { ...resolved, modelRequestTimeoutSeconds, modelRequestMaxRetries, modelRequestRetryBaseDelayMs, modelRequestRetryMaxDelayMs } as ResolvedConfig
 }
 
 /**

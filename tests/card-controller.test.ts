@@ -266,6 +266,9 @@ describe('OmCardController', () => {
     const defaults = makeController(fakeScope({}))
     expect(defaults.state().fields.modelRequestTimeoutSeconds.text).toBe('30')
     expect(defaults.state().fields.modelRequestMaxRetries.text).toBe('5')
+    expect(defaults.state().fields.modelRequestRetryBaseDelayMs.text).toBe('500')
+    expect(defaults.state().fields.modelRequestRetryMaxDelayMs.text).toBe('10000')
+    expect(defaults.state().fields.modelRequestRetryJitterRatio.text).toBe('0.1')
 
     const legacy = makeController(fakeScope({
       value: { workerTimeoutMs: 45_000, consolidationRetryMaxAttempts: 2 },
@@ -344,6 +347,28 @@ describe('OmCardController', () => {
     face.save()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(scope.getSnapshot().user).toEqual({})
+  })
+
+  it('saves retry backoff and jitter independently of model threshold scopes', async () => {
+    const scope = fakeScope({})
+    const { face, state } = makeController(scope)
+    face.selectThresholdScope('p/m')
+    face.edit('modelRequestRetryBaseDelayMs', '100')
+    face.edit('modelRequestRetryMaxDelayMs', '5000')
+    face.edit('modelRequestRetryJitterRatio', '0')
+    expect(state().invalid).toBe(false)
+    expect(state().fields.observeAfterTokens.text).toBe('10000')
+    face.edit('modelRequestRetryJitterRatio', '1.1')
+    expect(state().invalid).toBe(true)
+    face.edit('modelRequestRetryJitterRatio', '0')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({
+      modelRequestRetryBaseDelayMs: 100,
+      modelRequestRetryMaxDelayMs: 5000,
+      modelRequestRetryJitterRatio: 0,
+    })
+    expect(scope.getSnapshot().user).not.toHaveProperty('thresholdOverrides')
   })
 
   it('rejects fractional integer fields before any Host write but allows ratios', async () => {

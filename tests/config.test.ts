@@ -30,6 +30,9 @@ describe('Config schema', () => {
     expect(config.agentMaxTurns).toBe(16)
     expect(config.modelRequestTimeoutSeconds).toBe(30)
     expect(config.modelRequestMaxRetries).toBe(5)
+    expect(config.modelRequestRetryBaseDelayMs).toBe(500)
+    expect(config.modelRequestRetryMaxDelayMs).toBe(10_000)
+    expect(config.modelRequestRetryJitterRatio).toBe(0.1)
     expect(config.passive).toBe(false)
     expect(config.debugLog).toBe(false)
     expect(config.showWorkerNotifications).toBe(true)
@@ -70,6 +73,10 @@ describe('Config schema', () => {
     expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { observeAfterTokens: 0 } } })).toThrow()
     expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { compactAfterTokensMode: 'other' } } } as never)).toThrow()
     expect(resolveConfig({ thresholdOverrides: { 'p/m': {} } }).thresholdOverrides).toEqual({ 'p/m': {} })
+    const special = JSON.parse('{"__proto__": {"observeAfterTokens": 200}}')
+    const parsed = resolveConfig({ thresholdOverrides: special })
+    expect(parsed.thresholdOverrides).toEqual({})
+    expect(Object.prototype).not.toHaveProperty('observeAfterTokens')
     const wrapped = resolveConfig({
       thresholdOverrides: { get: () => ({ 'p/m': { observeAfterTokens: 200 } }) },
     } as never)
@@ -96,6 +103,8 @@ describe('Config schema', () => {
     })
     expect(legacy.modelRequestTimeoutSeconds).toBe(5)
     expect(legacy.modelRequestMaxRetries).toBe(2)
+    expect(legacy.modelRequestRetryBaseDelayMs).toBe(100)
+    expect(legacy.modelRequestRetryMaxDelayMs).toBe(250)
     expect(legacy).not.toHaveProperty('workerTimeoutMs')
     expect(legacy).not.toHaveProperty('consolidationRetryMaxAttempts')
     expect(legacy).not.toHaveProperty('consolidationRetryBaseDelayMs')
@@ -109,8 +118,27 @@ describe('Config schema', () => {
     })
     expect(modern.modelRequestTimeoutSeconds).toBe(1.5)
     expect(modern.modelRequestMaxRetries).toBe(0)
+    expect(modern.modelRequestRetryBaseDelayMs).toBe(500)
     expect(() => PlainConfig({ workerTimeoutMs: 0 })).toThrow()
     expect(() => PlainConfig({ consolidationRetryMaxAttempts: -1 })).toThrow()
+  })
+
+  it('accepts bounded retry backoff and jitter settings', () => {
+    const config = resolveConfig({
+      modelRequestRetryBaseDelayMs: 0,
+      modelRequestRetryMaxDelayMs: 20_000,
+      modelRequestRetryJitterRatio: 0,
+    })
+    expect(config.modelRequestRetryBaseDelayMs).toBe(0)
+    expect(config.modelRequestRetryMaxDelayMs).toBe(20_000)
+    expect(config.modelRequestRetryJitterRatio).toBe(0)
+    expect(resolveConfig({ modelRequestRetryJitterRatio: 1 }).modelRequestRetryJitterRatio).toBe(1)
+    expect(() => PlainConfig({ modelRequestRetryBaseDelayMs: -1 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryMaxDelayMs: 2_147_483_648 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryJitterRatio: -0.1 })).toThrow()
+    expect(() => PlainConfig({ modelRequestRetryJitterRatio: 1.1 })).toThrow()
+    expect(() => resolveConfig({ modelRequestRetryBaseDelayMs: 501, modelRequestRetryMaxDelayMs: 500 })).toThrow('at least')
+    expect(resolveConfig({ modelRequestRetryBaseDelayMs: 1_000, consolidationRetryBaseDelayMs: 100 }).modelRequestRetryBaseDelayMs).toBe(1_000)
   })
 })
 

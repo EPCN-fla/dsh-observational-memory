@@ -5,8 +5,9 @@
  * exactly one recording tool with a turn cap, so this loop stays deliberately
  * small: stream a call, execute requested tool calls sequentially, feed
  * results back, repeat. Every model-request attempt has its own deadline and
- * abort controller; retryable request failures retry immediately without
- * consuming a tool turn or exposing a partial response to the tool loop.
+ * abort controller; retryable request failures use bounded exponential
+ * backoff with configurable jitter, without consuming a tool turn or exposing
+ * a partial response to the tool loop.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -35,6 +36,9 @@ declare module '@deepseek-ai/dsh-llm/types' {
 /** Default deadline for one model-request attempt, including stream iteration. */
 export const MODEL_REQUEST_TIMEOUT_MS = 30_000
 export const MODEL_REQUEST_MAX_RETRIES = 5
+export const MODEL_REQUEST_RETRY_BASE_DELAY_MS = 500
+export const MODEL_REQUEST_RETRY_MAX_DELAY_MS = 10_000
+export const MODEL_REQUEST_RETRY_JITTER_RATIO = 0.1
 
 export class ModelRequestTimeoutError extends Error {
   constructor(readonly timeoutMs: number = MODEL_REQUEST_TIMEOUT_MS) {
@@ -97,6 +101,14 @@ export interface WorkerLoopOptions {
   maxTurns: number
   requestTimeoutMs?: number
   requestMaxRetries?: number
+  requestRetryBaseDelayMs?: number
+  requestRetryMaxDelayMs?: number
+  /** Symmetric jitter around the exponential delay; 0 means fixed-time delays. */
+  requestRetryJitterRatio?: number
+  /** Test-only deterministic random source; production uses Math.random. */
+  retryRandom?: () => number
+  /** Observability/test hook for the exact cancellable backoff boundary. */
+  onRetryWait?: (delayMs: number) => void
   maxTokens?: number
   reasoningEffort?: string
   signal?: AbortSignal
@@ -126,6 +138,37 @@ function retryableRequestError(error: unknown): boolean {
     || (error instanceof WorkerStreamError && error.failureCode !== undefined && IMMEDIATE_RETRY_FAILURE_CODES.has(error.failureCode))
 }
 
+/** Symmetric jitter bounded by both the exponential cap and configured max delay. */
+export function modelRequestRetryDelayMs(
+  retry: number,
+  baseDelayMs: number = MODEL_REQUEST_RETRY_BASE_DELAY_MS,
+  maxDelayMs: number = MODEL_REQUEST_RETRY_MAX_DELAY_MS,
+  jitterRatio: number = MODEL_REQUEST_RETRY_JITTER_RATIO,
+  random: () => number = Math.random,
+): number {
+  const exponential = Math.min(baseDelayMs * 2 ** Math.min(Math.max(0, retry - 1), 1024), maxDelayMs)
+  const ratio = Math.max(0, Math.min(1, jitterRatio))
+  const sample = Math.max(0, Math.min(1, random()))
+  return Math.round(Math.min(maxDelayMs, exponential * (1 - ratio + 2 * ratio * sample)))
+}
+
+/** Cancellable wait: external cancellation must never schedule another request. */
+async function waitForRetry(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+  if (delayMs <= 0) return
+  await withWorkerAbort(new Promise<void>(resolve => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, delayMs)
+    function abort(): void {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  }), signal ?? new AbortController().signal)
+}
+
 interface ModelRequestResult {
   assembler: BlockAssembler
   finish: FinishReason
@@ -147,6 +190,9 @@ async function runModelRequestWithRetry(
   let retries = 0
 
   while (true) {
+    // Cancellation can win while a retry wait or the previous attempt is
+    // settling. Never open a fresh provider stream after that point.
+    if (options.signal?.aborted) throw abortReason(options.signal)
     const controller = new AbortController()
     const forwardAbort = (): void => { controller.abort(options.signal?.reason) }
     if (options.signal?.aborted) forwardAbort()
@@ -190,7 +236,15 @@ async function runModelRequestWithRetry(
       if (options.signal?.aborted) throw abortReason(options.signal)
       if (!retryableRequestError(error) || retries >= maxRetries) throw error
       retries += 1
-      // Immediate by design: no delay or backoff between request attempts.
+      const delayMs = modelRequestRetryDelayMs(
+        retries,
+        options.requestRetryBaseDelayMs,
+        options.requestRetryMaxDelayMs,
+        options.requestRetryJitterRatio,
+        options.retryRandom,
+      )
+      options.onRetryWait?.(delayMs)
+      await waitForRetry(delayMs, options.signal)
     } finally {
       clearTimeout(deadline)
       options.signal?.removeEventListener('abort', forwardAbort)
