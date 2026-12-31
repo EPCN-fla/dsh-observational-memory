@@ -38,6 +38,7 @@ export interface ObservationalMemoryCardProps {
   save: OmCardFace['save']
   discard: OmCardFace['discard']
   retryCatalog: OmCardFace['retryCatalog']
+  selectThresholdScope: OmCardFace['selectThresholdScope']
 }
 
 interface NumberFieldDef {
@@ -310,7 +311,7 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
       label={t(field.labelKey)}
       hint={t(field.hintKey)}
       overriddenLabel={t('state.overridden')}
-      resetLabel={t('action.reset')}
+      resetLabel={t(state.thresholdScope === '' ? 'action.reset' : 'action.resetThresholdOverride')}
       invalidLabel={t(field.key === 'compactAfterTokensRatio' ? 'state.invalidRatio' : 'state.invalidNumber')}
       disabled={disabled}
       {...state.fields[field.key]}
@@ -327,7 +328,6 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
   const group = state.catalog.find((entry) => entry.id === providerText)
   const modelEntry = group?.models.find((entry) => entry.id === modelText)
   const unavailableLabel = t('state.optionUnavailable')
-
   const providerOptions = withCurrent(
     [
       { value: '', label: t('field.modelFollowSession') },
@@ -379,6 +379,39 @@ export function ObservationalMemoryCard(props: ObservationalMemoryCardProps) {
           {!state.writable ? <p className={css.readOnly} role="status">{t('state.readOnly')}</p> : null}
 
           <h4 className={css.section}>{t('section.thresholds')}</h4>
+          <div className={css.scopeField}>
+            <label className={css.label} htmlFor="om-thresholdScope">{t('field.thresholdScope')}</label>
+            <select
+              id="om-thresholdScope"
+              className={css.input}
+              value={state.thresholdScope}
+              disabled={disabled}
+              onChange={(event) => props.selectThresholdScope(event.target.value)}
+            >
+              <option value="">{t('field.thresholdScopeCommon')}</option>
+              {state.catalog.map(provider => (
+                <optgroup key={provider.id} label={named(provider.id, provider.name)}>
+                  {provider.models.map(model => {
+                    const value = `${provider.id}/${model.id}`
+                    return <option key={value} value={value}>{named(model.id, model.name)}</option>
+                  })}
+                </optgroup>
+              ))}
+              {withCurrent([], state.thresholdScope, unavailableLabel).map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            <p className={css.hint}>{t(state.thresholdScope === '' ? 'field.thresholdScopeCommonHint' : 'field.thresholdScopeModelHint')}</p>
+            {state.catalogStatus === 'loading' ? <p className={css.hint}>{t('state.catalogLoading')}</p> : null}
+            {state.catalogStatus === 'error' ? (
+              <p className={css.invalid}>
+                {t('state.catalogFailed')}{' '}
+                <button type="button" className={css.reset} disabled={disabled} onClick={props.retryCatalog}>
+                  {t('action.retry')}
+                </button>
+              </p>
+            ) : null}
+          </div>
           {TOP_NUMBER_FIELDS.map(renderNumberField)}
           <ChoiceField
             id={`om-${MODE_FIELD.key}`}

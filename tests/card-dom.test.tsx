@@ -129,6 +129,7 @@ function mount(scope: SettingsScopeLike) {
         save: face.save,
         discard: face.discard,
         retryCatalog: face.retryCatalog,
+        selectThresholdScope: face.selectThresholdScope,
       }),
     )
   })
@@ -247,6 +248,46 @@ describe('ObservationalMemoryCard threshold display', () => {
   })
 })
 
+describe('ObservationalMemoryCard threshold model scope', () => {
+  it('lists common and provider-grouped catalog models and saves a sparse override', async () => {
+    const scope = fakeScope({})
+    mount(scope)
+    await flush()
+    expand()
+    const scopeSelect = select('om-thresholdScope')!
+    expect(optionValues(scopeSelect)).toEqual(['', 'deepseek-official/deepseek-v4-flash', 'deepseek-official/deepseek-v4-pro', 'openai/gpt-5'])
+    expect(scopeSelect.querySelectorAll('optgroup')).toHaveLength(2)
+    selectValue(scopeSelect, 'openai/gpt-5')
+    expect(select('om-thresholdScope')?.value).toBe('openai/gpt-5')
+    expect(container.textContent).toContain(en['field.thresholdScopeModelHint'])
+    const input = container.querySelector<HTMLInputElement>('#om-observeAfterTokens')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setter.call(input, '200')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await save()
+    expect((scope.getSnapshot().user as Record<string, unknown>).thresholdOverrides).toEqual({ 'openai/gpt-5': { observeAfterTokens: 200 } })
+    expect((scope.getSnapshot().user as Record<string, unknown>).observeAfterTokens).toBeUndefined()
+  })
+
+  it('retains a stored threshold route that is no longer in the live catalog', async () => {
+    mount(fakeScope({ user: { thresholdOverrides: { 'retired/provider/model': { observeAfterTokens: 200 } } } }))
+    await flush()
+    expand()
+    // Simulate selecting an unavailable stored route from the scope adapter.
+    const selectElement = select('om-thresholdScope')!
+    const option = document.createElement('option')
+    option.value = 'retired/provider/model'
+    option.textContent = 'retired/provider/model'
+    selectElement.append(option)
+    selectValue(selectElement, 'retired/provider/model')
+    expect(select('om-thresholdScope')?.value).toBe('retired/provider/model')
+    expect(container.querySelector<HTMLInputElement>('#om-observeAfterTokens')?.value).toBe('200')
+    expect(container.textContent).toContain(en['state.optionUnavailable'])
+  })
+})
+
 describe('ObservationalMemoryCard model cascade', () => {
   it('keeps downstream dropdowns empty until the upstream pick is made', async () => {
     mount(fakeScope({}))
@@ -322,6 +363,7 @@ describe('ObservationalMemoryBundleConfig (DSH ≥0.1.7 bundle page entry)', () 
           save: face.save,
           discard: face.discard,
           retryCatalog: face.retryCatalog,
+        selectThresholdScope: face.selectThresholdScope,
           view,
         }),
       )

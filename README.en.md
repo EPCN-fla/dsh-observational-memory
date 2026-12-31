@@ -42,7 +42,7 @@ flowchart TD
     Hook -->|empty| Native[Native DSH summarizer]
 ```
 
-1. The session proceeds normally; the consolidation pipeline (observer first, then reflector, then dropper) runs from `turn/end` and `agent/created` events.
+1. The session proceeds normally; the consolidation pipeline (observer first, then reflector, then dropper) runs from `turn/end` and `agent/created` events. Stages, observer chunks, tool calls and model turns within one session are strictly serial. The per-session in-flight guard coalesces one trailing automatic trigger; different sessions have no global queue and may run concurrently, alongside the main Agent's requests.
 2. Each worker has exactly one recording tool; code validates everything the model proposes (source seqs and support ids must exist), ids are deterministic content hashes, and the observer commits complete chunks independently so later failures cannot discard earlier work.
 3. When DSH's compaction engine makes its summarization call (`purpose: 'compaction'`), the plugin intercepts it in the `llm/stream` waterfall: a non-empty projection is rendered into the summary directly — compaction is instant; an empty projection delegates to the native summarizer.
 4. When the compaction commits, the visible memory is recorded in the ledger for visible-vs-full drift inspection.
@@ -125,7 +125,7 @@ Restart DSH Web afterwards. Verify the mount: `dsh --profile web --dump-config |
 
 Open **Settings → Plugins** and select **dsh-observational-memory** to reach its package page. The **Observational Memory** configuration card starts collapsed; click its title to expand it. **Save** applies edits live without a restart and collapses the card after success; a failed save keeps the card open with its drafts intact. The card is bilingual (中文/English) and follows the DSH language setting.
 
-- **Thresholds**: the compaction-threshold mode decides which single threshold parameter is shown — `calibrated` shows the static threshold, `ratio` shows the window ratio. Only the shown parameter is effective; the hidden one is inert however it is set.
+- **Thresholds**: the scope dropdown offers **Common** and provider-grouped model names from the DSH catalog. Each model override is sparse: any omitted parameter falls back independently to its common value, and **Fall back to common** removes only that model's override. Worker thresholds follow the actual resolved worker route, including fallback; compaction thresholds follow the session model. The compaction-threshold mode decides which single threshold parameter is shown — `calibrated` shows the static threshold, `ratio` shows the window ratio. Only the shown parameter is effective; the hidden one is inert however it is set.
 - **Model (optional)**: cascading provider → model ID → reasoning-effort dropdowns fed by the models added to DSH; a downstream dropdown stays empty until its upstream pick is made. Leave everything blank to let memory workers follow the session model.
 - Every field can be reset to its default; invalid drafts disable Save and say why.
 
@@ -173,6 +173,7 @@ Configuration uses its own `observational-memory` namespace, isolated from the r
 | `observationsPoolMaxTokens` | `20000` | Observation-token budget for compaction full-fold pressure |
 | `observationsPoolTargetTokens` | half of max | Active observation pool target maintained by the dropper |
 | `agentMaxTurns` | `16` | Tool-call turn cap for one background worker run |
+| `thresholdOverrides` | none | Sparse threshold overrides keyed by `provider/model`; every threshold-section field is supported and omitted fields use the common value. Prefer the UI, especially when model names contain slashes |
 | `modelRequestTimeoutSeconds` | `30` | Hard deadline in seconds for each model-request attempt; retries restart the clock and local tool execution is excluded |
 | `modelRequestMaxRetries` | `5` | Immediate retries after a request timeout or transport interruption, counted independently per request and excluded from the tool-turn cap; `0` disables retries |
 | `model` | session model | Worker model override: `{ provider, id, reasoningEffort? }`; in the settings card, picked from the models added to DSH via cascading provider → model → reasoning-effort dropdowns |
@@ -202,6 +203,13 @@ observational-memory:
 ```
 
 Deployments can also preset composition-layer values through the plugin's cordis row `config:` (serving as the base under the user layer).
+
+### Scheduling and HTTP 429 diagnosis
+
+- Observer → reflector → dropper within one session is strictly serial, as are observer chunks and each worker's model/tool turns. Observation and reflection do not run concurrently for one session.
+- The in-flight guard is keyed by `sessionId`: duplicate automatic triggers coalesce into one trailing check and a duplicate manual run does not start. **Different sessions may run concurrently** and can overlap the main Agent or other plugins' calls; there is no global serial queue.
+- `RATE_LIMIT` / HTTP 429 is not retryable in this plugin's worker loop: this layer makes one attempt, not an immediate retry storm. A main Agent using DSH's `llm-retry` can have an independent host/provider retry policy; do not confuse that policy with the worker loop.
+- In 0.7.1, local timeouts and `TIMEOUT`, `TRANSPORT`, `STREAM_CLOSED` retry immediately. Multiple sessions and such retries can amplify request bursts, but an upstream 429 alone does not prove this plugin is its root cause. Check provider quotas, other traffic on the shared account, main-Agent retries and other `llm/stream` plugins; do not deliberately generate live rate limits just to test this diagnosis.
 
 ## Scope and known limitations
 

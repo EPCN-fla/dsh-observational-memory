@@ -15,6 +15,18 @@
  * {@link ResolvedConfig} the runtime consumes.
  */
 import z from '@deepseek-ai/schemastery'
+import {
+  effectiveThresholds,
+  THRESHOLD_CONFIG_KEYS,
+  thresholdOverrideKey,
+  type ThresholdOverrides,
+} from './thresholds.ts'
+export {
+  effectiveThresholds,
+  THRESHOLD_CONFIG_KEYS,
+  thresholdOverrideKey,
+} from './thresholds.ts'
+export type { ThresholdModelTarget, ThresholdOverrides } from './thresholds.ts'
 
 export const SETTINGS_NAMESPACE = 'observational-memory'
 
@@ -92,6 +104,8 @@ export interface Config {
   observationsPoolTargetTokens?: number
   /** Shared turn cap for background memory-worker loops. */
   agentMaxTurns?: number
+  /** Sparse provider/model keyed threshold overrides; omitted fields use the common settings. */
+  thresholdOverrides?: Record<string, ThresholdOverrides>
   /** Hard deadline for one model-request attempt, in seconds. Defaults to 30. */
   modelRequestTimeoutSeconds?: number
   /** Immediate retries after a retryable model-request failure; 0 disables retries. Defaults to 5. */
@@ -131,6 +145,7 @@ export interface ResolvedConfig {
   modelRequestTimeoutSeconds: number
   modelRequestMaxRetries: number
   model?: ConfiguredModel
+  thresholdOverrides?: Record<string, ThresholdOverrides>
   showWorkerNotifications: boolean
   passive: boolean
   debugLog: boolean
@@ -142,15 +157,9 @@ const modelSchema = z.object({
   id: z.string().required(),
   reasoningEffort: z.string(),
 })
-
-/**
- * The field dictionary, shared by both schema faces below. Every field is
- * editable from the plugin's settings card.
- */
-const fields = {
+const thresholdFields = {
   observeAfterTokens: z.number().step(1).min(1).default(10_000),
   reflectAfterTokens: z.number().step(1).min(1).default(20_000),
-  modelFallbackAfterFailures: z.number().step(1).min(0).default(0),
   observerChunkMaxTokens: z.number().step(1).min(256),
   compactAfterTokens: z.number().step(1).min(0).default(0),
   compactAfterTokensMode: z.union(['calibrated', 'ratio'] as const).default('calibrated'),
@@ -160,6 +169,19 @@ const fields = {
   observationsPoolMaxTokens: z.number().step(1).min(1).default(20_000),
   observationsPoolTargetTokens: z.number().step(1).min(1),
   agentMaxTurns: z.number().step(1).min(1).default(16),
+}
+const thresholdOverrideSchema = z.object(Object.fromEntries(
+  THRESHOLD_CONFIG_KEYS.map(key => [key, thresholdFields[key].default(undefined as never)]),
+))
+
+/**
+ * The field dictionary, shared by both schema faces below. Every field is
+ * editable from the plugin's settings card.
+ */
+const fields = {
+  ...thresholdFields,
+  modelFallbackAfterFailures: z.number().step(1).min(0).default(0),
+  thresholdOverrides: z.dict(thresholdOverrideSchema).default(undefined as never),
   // Compatibility defaults are applied in resolveConfig: leaving these two
   // optional here lets an explicitly configured legacy value win over a schema
   // default, while a newly edited value always takes precedence.
@@ -340,4 +362,12 @@ export function resolveObservationsPoolTargetTokens(config: ResolvedConfig): num
     return configured
   }
   return Math.floor(config.observationsPoolMaxTokens / 2)
+}
+
+/** Resolve the thresholds for a concrete worker or session model route. */
+export function resolveThresholds(
+  config: ResolvedConfig,
+  target: { provider: string; model: string } | undefined,
+): ResolvedConfig {
+  return effectiveThresholds(config, target)
 }

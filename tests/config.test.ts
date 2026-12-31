@@ -8,6 +8,7 @@ import {
   resolveConfig,
   resolveObservationsPoolTargetTokens,
   resolveObserverChunkMaxTokens,
+  resolveThresholds,
   unwrapVolatileConfig,
   Config,
   PlainConfig,
@@ -39,6 +40,40 @@ describe('Config schema', () => {
     expect(config.observeAfterTokens).toBe(5000)
     expect(config.passive).toBe(true)
     expect(config.model).toEqual({ provider: 'p', id: 'm' })
+  })
+
+  it('overlays sparse model thresholds and falls back independently to common values', () => {
+    const config = resolveConfig({
+      observeAfterTokens: 9_000,
+      reflectAfterTokens: 12_000,
+      observationsPoolTargetTokens: 2_000,
+      thresholdOverrides: {
+        'openai/openai/gpt-5': { observeAfterTokens: 100, compactAfterTokensRatio: 0.5 },
+        'deepseek-official/deepseek-v4-flash': { observerChunkMaxTokens: 512 },
+      },
+    })
+    expect(config.thresholdOverrides).toEqual({
+      'openai/openai/gpt-5': { observeAfterTokens: 100, compactAfterTokensRatio: 0.5 },
+      'deepseek-official/deepseek-v4-flash': { observerChunkMaxTokens: 512 },
+    })
+    const selected = resolveThresholds(config, { provider: 'openai', model: 'openai/gpt-5' })
+    expect(selected.observeAfterTokens).toBe(100)
+    expect(selected.reflectAfterTokens).toBe(12_000)
+    expect(selected.observerChunkMaxTokens).toBeUndefined()
+    expect(selected.observationsPoolTargetTokens).toBe(2_000)
+    expect(selected.compactAfterTokensRatio).toBe(0.5)
+    expect(resolveThresholds(config, { provider: 'other', model: 'model' })).toBe(config)
+    expect(resolveThresholds(config, undefined)).toBe(config)
+  })
+
+  it('validates every threshold override instead of inserting common defaults', () => {
+    expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { observeAfterTokens: 0 } } })).toThrow()
+    expect(() => PlainConfig({ thresholdOverrides: { 'p/m': { compactAfterTokensMode: 'other' } } } as never)).toThrow()
+    expect(resolveConfig({ thresholdOverrides: { 'p/m': {} } }).thresholdOverrides).toEqual({ 'p/m': {} })
+    const wrapped = resolveConfig({
+      thresholdOverrides: { get: () => ({ 'p/m': { observeAfterTokens: 200 } }) },
+    } as never)
+    expect(wrapped.thresholdOverrides).toEqual({ 'p/m': { observeAfterTokens: 200 } })
   })
 
   it('accepts custom model-request timing and retry values but rejects invalid ones', () => {

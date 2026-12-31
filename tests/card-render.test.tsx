@@ -17,6 +17,7 @@ function stateWith(overrides: Partial<OmCardState> = {}): OmCardState {
     fields: {},
     catalogStatus: 'idle',
     catalog: [],
+    thresholdScope: '',
     ...overrides,
   }
 }

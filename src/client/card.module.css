@@ -233,6 +233,18 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.scopeField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+}
+
+.scopeField .input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .modelRow {
   display: flex;
   gap: 8px;

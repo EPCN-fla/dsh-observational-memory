@@ -177,6 +177,72 @@ describe('OmCardController save failure paths', () => {
 })
 
 describe('OmCardController', () => {
+  it('keeps drafts when switching common/model scopes and saves a complete sparse override', async () => {
+    const scope = fakeScope({
+      value: { reflectAfterTokens: 30_000 },
+      user: { thresholdOverrides: { 'other/model': { reflectAfterTokens: 70_000 } } },
+    })
+    const { face, state } = makeController(scope)
+    face.edit('observeAfterTokens', '5000')
+    face.selectThresholdScope('openai/openai/gpt-5')
+    expect(state().thresholdScope).toBe('openai/openai/gpt-5')
+    expect(state().fields.observeAfterTokens.text).toBe('10000')
+    expect(state().fields.observeAfterTokens.overridden).toBe(false)
+    face.edit('observeAfterTokens', '200')
+    face.selectThresholdScope('')
+    expect(state().fields.observeAfterTokens.text).toBe('5000')
+    face.selectThresholdScope('openai/openai/gpt-5')
+    expect(state().fields.observeAfterTokens.text).toBe('200')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(state().failed).toBe(false)
+    expect(scope.getSnapshot().user).toEqual({
+      observeAfterTokens: 5000,
+      thresholdOverrides: {
+        'other/model': { reflectAfterTokens: 70_000 },
+        'openai/openai/gpt-5': { observeAfterTokens: 200 },
+      },
+    })
+  })
+
+  it('removes only the selected model field when falling back to its common value', async () => {
+    const scope = fakeScope({
+      user: {
+        observeAfterTokens: 7000,
+        thresholdOverrides: { 'p/m': { observeAfterTokens: 200, reflectAfterTokens: 400 } },
+      },
+    })
+    const { face, state } = makeController(scope)
+    face.selectThresholdScope('p/m')
+    face.resetField('observeAfterTokens')
+    expect(state().fields.observeAfterTokens.text).toBe('7000')
+    expect(state().fields.observeAfterTokens.overridden).toBe(false)
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(scope.getSnapshot().user).toEqual({
+      observeAfterTokens: 7000,
+      thresholdOverrides: { 'p/m': { reflectAfterTokens: 400 } },
+    })
+  })
+
+  it('uses each model scope mode to discard its hidden threshold draft', async () => {
+    const scope = fakeScope({ user: { compactAfterTokensMode: 'calibrated' } })
+    const { face, state } = makeController(scope)
+    face.selectThresholdScope('p/m')
+    face.edit('compactAfterTokensMode', 'ratio')
+    face.edit('compactAfterTokens', '1')
+    face.edit('compactAfterTokensRatio', '0.5')
+    face.selectThresholdScope('')
+    expect(state().fields.compactAfterTokensMode.text).toBe('calibrated')
+    face.save()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(state().failed).toBe(false)
+    expect(scope.getSnapshot().user).toEqual({
+      compactAfterTokensMode: 'calibrated',
+      thresholdOverrides: { 'p/m': { compactAfterTokensMode: 'ratio', compactAfterTokensRatio: 0.5 } },
+    })
+  })
+
   it('stages edits and reports dirtiness without writing', async () => {
     const { face, state } = makeController(fakeScope({}))
     expect(state().dirty).toBe(false)

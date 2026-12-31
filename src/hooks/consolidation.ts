@@ -48,6 +48,8 @@ type ResolvedModel = Extract<ResolveResult, { ok: true }>
 /** Pipeline switches: `force` bypasses the token clocks (manual runs only). */
 export interface ConsolidationOptions {
   force?: boolean
+  /** Automatic entry: resolve the route before applying either token gate. */
+  precheck?: boolean
   /** Manual caller cancellation; every model-request attempt has its own deadline. */
   signal?: AbortSignal
 }
@@ -124,14 +126,12 @@ export async function maybeLaunchConsolidation(
     return
   }
   try {
-    const entries = await runtime.store.load(sessionId)
-    const events = await session.readEvents()
-    const observerDue = rawTokensSinceObservationCoverage(events, entries) >= config.observeAfterTokens
-    const reflectorDue = rawTokensSinceReflectionCoverage(events, entries) >= config.reflectAfterTokens
-    if (!observerDue && !reflectorDue) return
-
+    const commonEntries = await runtime.store.load(sessionId)
+    const commonEvents = await session.readEvents()
+    if (!rawTokensSinceObservationCoverage(commonEvents, commonEntries)
+      && !rawTokensSinceReflectionCoverage(commonEvents, commonEntries)) return
     runtime.clearStageErrors(sessionId)
-    await runConsolidationPipeline(ctx, runtime, session)
+    await runConsolidationPipeline(ctx, runtime, session, { precheck: true })
   } finally {
     const released = runtime.releaseConsolidation(sessionId, owner)
     releaseDisposedSession(ctx, runtime, session)
@@ -246,6 +246,17 @@ export async function runConsolidationPipeline(
     throw new Error(`memory worker model unavailable: ${cached.reason}`)
   }
 
+  if (options.precheck === true) {
+    // A common high threshold must not skip a model's lower override. The
+    // resolved target stays cached and is shared by every following stage.
+    const resolved = await resolveModel()
+    const config = runtime.resolveWorkerConfig(resolved.target)
+    const entries = await runtime.store.load(sessionId)
+    const events = await session.readEvents()
+    if (rawTokensSinceObservationCoverage(events, entries) < config.observeAfterTokens
+      && rawTokensSinceReflectionCoverage(events, entries) < config.reflectAfterTokens) return false
+  }
+
   try {
     await runObserverStage(ctx, runtime, session, resolveModel, notify, options)
   } catch (error) {
@@ -285,16 +296,15 @@ async function runObserverStage(
   options: ConsolidationOptions = {},
 ): Promise<void> {
   const sessionId: string = session.id
-  const config = runtime.config
   const entries = await runtime.store.load(sessionId)
   const events = await session.readEvents()
+  const resolved = await resolveModel()
+  const config = runtime.resolveWorkerConfig(resolved.target)
   const tokens = rawTokensSinceObservationCoverage(events, entries)
   // A manual run ignores the clock; an empty backlog still no-ops below.
   if (!options.force && tokens < config.observeAfterTokens) return
 
   const coverageSeq = latestCoverageSeq(entries, 'observations-recorded')
-
-  const resolved = await resolveModel()
 
   // The full post-watermark range (not just source events): the serializer
   // skips non-source content but needs tool/call events for result labels.
@@ -374,9 +384,10 @@ async function runReflectorStage(
   options: ConsolidationOptions = {},
 ): Promise<{ reflections: Reflection[]; coverageSeq?: number }> {
   const sessionId: string = session.id
-  const config = runtime.config
   const entries = await runtime.store.load(sessionId)
   const events = await session.readEvents()
+  const resolved = await resolveModel()
+  const config = runtime.resolveWorkerConfig(resolved.target)
   const reflectionTokens = rawTokensSinceReflectionCoverage(events, entries)
   // A forced run bypasses the threshold but not emptiness: with no new
   // source text since the last reflection, re-reflecting the unchanged pool
@@ -389,8 +400,6 @@ async function runReflectorStage(
   // A manual run reflects on demand, but with an empty observation pool
   // there is nothing to crystallize; skip the model call entirely.
   if (options.force && foldLedger(entries).activeObservations.length === 0) return { reflections: [] }
-
-  const resolved = await resolveModel()
 
   notify('info', `reflector running (~${reflectionTokens.toLocaleString()} tokens)`)
   const folded = foldLedger(entries)
@@ -446,7 +455,8 @@ async function runDropperStage(
   const observationCoverageSeq = latestCoverageSeq(entries, 'observations-recorded')
   if (observationCoverageSeq < 0) return
 
-  const config = runtime.config
+  const resolved = await resolveModel()
+  const config = runtime.resolveWorkerConfig(resolved.target)
   const targetTokens = resolveObservationsPoolTargetTokens(config)
   const folded = foldLedger(entries)
   const metrics = observationPoolMetrics(folded.activeObservations, targetTokens)
@@ -462,8 +472,6 @@ async function runDropperStage(
     'info',
     `dropper running after reflection — active observation pool ~${metrics.observationTokens.toLocaleString()} / ${metrics.targetTokens.toLocaleString()} target tokens`,
   )
-  const resolved = await resolveModel()
-
   const reflectionsForDropper = mergeReflections(folded.reflections, sameRunReflections)
   const droppedIds = await runDropper(ctx, {
     target: resolved.target,
