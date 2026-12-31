@@ -46,8 +46,11 @@ describe('ObservationalMemoryCard', () => {
     expect(html).not.toContain('action.save')
   })
 
-  it('renders Chinese copy from the zh dictionary', () => {
+  it('renders the localized Chinese title and description', () => {
+    expect(zh['card.title']).toBe('观察与记忆')
     const html = render(stateWith(), zh as Record<string, string>)
+    expect(html).toContain('观察与记忆')
+    expect(html).not.toContain('Observational Memory')
     expect(html).toContain('在后台把会话沉淀为观察与反思')
   })
 

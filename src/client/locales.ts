@@ -7,7 +7,7 @@
 export const LOCALE_NAMESPACE = 'observational-memory'
 
 export const zh = {
-  'card.title': 'Observational Memory',
+  'card.title': '观察与记忆',
   'card.description': '在后台把会话沉淀为观察与反思，压缩时保留关键上下文。',
   'section.thresholds': '阈值',
   'section.model': '模型（可选）',
