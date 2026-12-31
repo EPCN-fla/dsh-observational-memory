@@ -62,6 +62,8 @@ describe('ObservationalMemoryCard', () => {
   })
 
   it('keeps zh and en dictionaries in key parity', () => {
+    expect(zh['field.thresholdScope']).toBe('作用域')
+    expect(en['field.thresholdScope']).toBe('Scope')
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
   })
 })
