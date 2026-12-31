@@ -66,6 +66,18 @@ describe('consolidation pipeline', () => {
     expect(runtime.store.entries('s1')[0]).toMatchObject({ kind: 'observations-recorded', observations: [] })
   })
 
+  it('records automatic model-resolution failures from the per-model threshold precheck', async () => {
+    const events = longConversation(2)
+    const { ctx, callCount } = fakeCtx([])
+    ctx.llm.resolveModelInfo = async () => { throw new Error('no route available') }
+    const runtime = new OmRuntime(PlainConfig({ observeAfterTokens: 10, storageDir: dir }), { onError: () => {} })
+    await expect(maybeLaunchConsolidation(ctx, runtime, fakeSession(events))).resolves.toBeUndefined()
+    expect(callCount()).toBe(0)
+    expect(runtime.lastObserverError.get('s1')).toContain('no route available')
+    expect(runtime.workerConsecutiveFailures.get('s1')).toBe(1)
+    expect(runtime.consolidationInFlight.size).toBe(0)
+  })
+
   it('does not resolve a model when no automatic memory threshold is due', async () => {
     const { ctx, callCount } = fakeCtx([{ text: 'unused' }])
     let resolutions = 0

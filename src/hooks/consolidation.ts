@@ -247,14 +247,22 @@ export async function runConsolidationPipeline(
   }
 
   if (options.precheck === true) {
-    // A common high threshold must not skip a model's lower override. The
-    // resolved target stays cached and is shared by every following stage.
-    const resolved = await resolveModel()
-    const config = runtime.resolveWorkerConfig(resolved.target)
-    const entries = await runtime.store.load(sessionId)
-    const events = await session.readEvents()
-    if (rawTokensSinceObservationCoverage(events, entries) < config.observeAfterTokens
-      && rawTokensSinceReflectionCoverage(events, entries) < config.reflectAfterTokens) return false
+    try {
+      // A common high threshold must not skip a model's lower override. The
+      // resolved target stays cached and is shared by every following stage.
+      const resolved = await resolveModel()
+      const config = runtime.resolveWorkerConfig(resolved.target)
+      const entries = await runtime.store.load(sessionId)
+      const events = await session.readEvents()
+      if (rawTokensSinceObservationCoverage(events, entries) < config.observeAfterTokens
+        && rawTokensSinceReflectionCoverage(events, entries) < config.reflectAfterTokens) return false
+    } catch (error) {
+      // Precheck is part of the observer gate, not an unaccounted launch error.
+      const { message, consecutiveFailures } = runtime.recordStageError(sessionId, 'observer', error)
+      runtime.debug(sessionId, 'observer.error', { errorMessage: message, consecutiveFailures })
+      notify('warning', `observer failed: ${message} (consecutive failures: ${consecutiveFailures})`)
+      return false
+    }
   }
 
   try {
